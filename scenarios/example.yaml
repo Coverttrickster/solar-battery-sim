@@ -1,0 +1,38 @@
+# Illustrative home. Rates are not a real PG&E tariff.
+# Copy this file to try another system size, load, or rate.
+name: oakland-cottage
+year: 2025
+
+site:
+  name: Oakland cottage
+  latitude: 37.80
+  longitude: -122.27
+  timezone: America/Los_Angeles
+
+pv:
+  nameplate_kw: 6.0
+  tilt_deg: 20
+  azimuth_deg: 180
+  losses_frac: 0.14
+
+battery:
+  capacity_kwh: 13.5
+  max_charge_kw: 5.0
+  max_discharge_kw: 5.0
+  roundtrip_efficiency: 0.90
+  min_soc_frac: 0.10
+  initial_soc_frac: 0.50
+
+load:
+  # Or: source: csv / path: loads/home.csv
+  # (8760 data rows, path resolved relative to this file).
+  source: synthetic
+  annual_kwh: 7500
+
+tariff:
+  # type: tou is the other stub. See solarsim.tariff.TimeOfUseTariff.
+  # Real E-TOU-C seasons and NEM 3.0 export rates are not implemented.
+  type: flat
+  name: flat-demo
+  import_rate_per_kwh: 0.35
+  export_rate_per_kwh: 0.08
