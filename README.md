@@ -6,6 +6,21 @@ Give it a site, a PV array, an optional battery, a year of load, and a tariff. I
 
 The production curve is a daylight half-sine, not a solar model. The rates are flat or a two-level time-of-use stub, not a utility tariff. `scenarios/example.yaml` uses made-up prices so the happy path runs. They are not a PG&E E-TOU-C or NEM 3.0 rate.
 
+## Live demo
+
+https://coverttrickster.github.io/solar-battery-sim/
+
+The page runs this repository's Python package in the browser with Pyodide. It is the same engine as the CLI, not a JavaScript rewrite.
+
+GitHub Pages source must be set to **GitHub Actions** (Settings → Pages → Build and deployment → Source). `.github/workflows/pages.yml` publishes `web/` on a push to `main` or `master`, and when you run the workflow by hand.
+
+Preview locally by copying the package into the site, then serving `web/`:
+
+```bash
+python scripts/prepare_pages.py
+cd web && python -m http.server
+```
+
 ## Architecture
 
 ```mermaid
@@ -88,7 +103,7 @@ print(result.savings_usd)
 - [ ] Compare several scenarios in one run (system size, with or without a battery, tariffs)
 - [ ] Monthly rollups and a plot of the hourly trace
 - [ ] Leap days, and maybe sub-hourly steps
-- [ ] Web UI and HTTP API in front of the same engine
+- [ ] HTTP API in front of the same engine (the browser demo is `web/`)
 
 ## License
 

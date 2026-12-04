@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>solarsim — one year in the browser</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <p class="eyebrow">solarsim</p>
+    <h1>One year of solar and a battery</h1>
+    <p class="lede">
+      Same Python engine as the command line, running here via Pyodide.
+      Oakland, 2025. The daylight curve and the rates are the scaffold stubs, not a utility tariff.
+    </p>
+  </header>
+
+  <main>
+    <form class="panel" id="controls">
+      <div class="field">
+        <div class="field-label">
+          <label for="pv">PV size</label>
+          <output id="pv-out" for="pv">6.0 kW</output>
+        </div>
+        <input id="pv" type="range" min="0" max="15" step="0.5" value="6">
+      </div>
+
+      <div class="field">
+        <div class="field-label">
+          <label for="capacity">Battery capacity</label>
+          <output id="capacity-out" for="capacity">13.5 kWh</output>
+        </div>
+        <input id="capacity" type="range" min="0" max="30" step="0.5" value="13.5">
+      </div>
+
+      <div class="field">
+        <div class="field-label">
+          <label for="power">Battery power</label>
+          <output id="power-out" for="power">5.0 kW</output>
+        </div>
+        <input id="power" type="range" min="0" max="10" step="0.5" value="5">
+      </div>
+      <p class="hint">Capacity or power at 0 runs PV only. Round-trip efficiency stays at 90%. Flat is $0.35 import and $0.08 export. Time of use is $0.55 from 4–9pm, $0.30 otherwise, and $0.05 export.</p>
+
+      <div class="field">
+        <label for="load">Load preset</label>
+        <select id="load">
+          <option value="4000">Apartment — 4,000 kWh/year</option>
+          <option value="7500" selected>Cottage — 7,500 kWh/year</option>
+          <option value="12000">Family home — 12,000 kWh/year</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="tariff">Tariff</label>
+        <select id="tariff">
+          <option value="flat">Flat</option>
+          <option value="tou">Time of use</option>
+        </select>
+      </div>
+
+      <button id="run" type="button" disabled>Run year</button>
+      <p id="status" class="status loading" role="status">Loading the Python engine…</p>
+    </form>
+
+    <section class="panel results" aria-live="polite">
+      <h2>Year</h2>
+      <p id="result-note" class="hint">Run a scenario to price the year.</p>
+      <dl id="metrics" hidden>
+        <div><dt>Bill before</dt><dd id="bill-before"></dd></div>
+        <div><dt>Bill after</dt><dd id="bill-after"></dd></div>
+        <div class="savings"><dt>Savings</dt><dd id="savings"></dd></div>
+        <div><dt>PV production</dt><dd id="production"></dd></div>
+        <div><dt>Self-consumed</dt><dd id="self-use"></dd></div>
+        <div><dt>Site load</dt><dd id="load-total"></dd></div>
+        <div><dt>Grid import</dt><dd id="grid-import"></dd></div>
+        <div><dt>Grid export</dt><dd id="grid-export"></dd></div>
+      </dl>
+      <p id="error" class="error" hidden></p>
+
+      <div class="chart-card">
+        <div class="field">
+          <div class="field-label">
+            <label for="day">Day on the chart</label>
+            <output id="day-out" for="day">June 21</output>
+          </div>
+          <input id="day" type="range" min="0" max="364" value="171" disabled>
+        </div>
+        <div class="chart-frame">
+          <p id="chart-empty">Run a year to plot PV, load, grid, and battery state of charge.</p>
+          <canvas id="day-chart" hidden></canvas>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/pyodide/v0.29.0/full/pyodide.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.9/dist/chart.umd.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

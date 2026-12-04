@@ -13,3 +13,4 @@ venv/
 htmlcov/
 .env
 *.egg
+web/pkg/
