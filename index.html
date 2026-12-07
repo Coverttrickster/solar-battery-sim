@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Solar Sizing Lab</title>
+  <meta name="description" content="A browser-based model that sizes solar and a home battery against a year of utility use.">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <a class="skip" href="#result">Skip to the recommendation</a>
+  <header class="site-header">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 48 48" aria-hidden="true">
+        <rect width="48" height="48" rx="10" fill="currentColor"></rect>
+        <circle cx="23" cy="18" r="7" fill="#e0a045"></circle>
+        <rect x="12" y="30" width="24" height="8" rx="2" fill="#3dbeb4"></rect>
+      </svg>
+      <div>
+        <p class="kicker">Simulation model · nothing is uploaded</p>
+        <h1>Solar Sizing Lab</h1>
+      </div>
+    </div>
+    <p class="lede">Size a solar array and a home battery against a year of utility use. Solar is sized to produce the annual energy you ask for. The battery is sized to put that energy on the hours the house actually uses it.</p>
+  </header>
+
+  <main>
+    <form id="planner" class="layout" autocomplete="off">
+      <div class="inputs">
+        <section class="panel" aria-labelledby="load-heading">
+          <h2 id="load-heading"><span>01</span> Consumption</h2>
+          <div class="seg" role="group" aria-label="How to enter consumption">
+            <button type="button" id="modeMonthly" aria-pressed="true">Monthly bills</button>
+            <button type="button" id="modeAnnual" aria-pressed="false">Annual total</button>
+            <button type="button" id="modeCsv" aria-pressed="false">Paste data</button>
+          </div>
+
+          <div id="monthlyPanel">
+            <div class="chips" id="loadChips"></div>
+            <div class="months">
+              <label>Jan <input id="m0" type="number" min="0" step="10" inputmode="decimal" aria-label="January kilowatt-hours"></label>
+              <label>Feb <input id="m1" type="number" min="0" step="10" inputmode="decimal" aria-label="February kilowatt-hours"></label>
+              <label>Mar <input id="m2" type="number" min="0" step="10" inputmode="decimal" aria-label="March kilowatt-hours"></label>
+              <label>Apr <input id="m3" type="number" min="0" step="10" inputmode="decimal" aria-label="April kilowatt-hours"></label>
+              <label>May <input id="m4" type="number" min="0" step="10" inputmode="decimal" aria-label="May kilowatt-hours"></label>
+              <label>Jun <input id="m5" type="number" min="0" step="10" inputmode="decimal" aria-label="June kilowatt-hours"></label>
+              <label>Jul <input id="m6" type="number" min="0" step="10" inputmode="decimal" aria-label="July kilowatt-hours"></label>
+              <label>Aug <input id="m7" type="number" min="0" step="10" inputmode="decimal" aria-label="August kilowatt-hours"></label>
+              <label>Sep <input id="m8" type="number" min="0" step="10" inputmode="decimal" aria-label="September kilowatt-hours"></label>
+              <label>Oct <input id="m9" type="number" min="0" step="10" inputmode="decimal" aria-label="October kilowatt-hours"></label>
+              <label>Nov <input id="m10" type="number" min="0" step="10" inputmode="decimal" aria-label="November kilowatt-hours"></label>
+              <label>Dec <input id="m11" type="number" min="0" step="10" inputmode="decimal" aria-label="December kilowatt-hours"></label>
+            </div>
+            <p class="hint" id="annualFigure"></p>
+          </div>
+
+          <div id="annualPanel" hidden>
+            <label class="field" for="annualTotal">Annual use, kWh
+              <input id="annualTotal" type="number" min="0" step="50" inputmode="decimal">
+            </label>
+            <label class="field" for="season">How the year is shaped
+              <select id="season"></select>
+            </label>
+            <p class="hint">The annual total is spread across the twelve months with this shape, then across the hours with the daily shape below.</p>
+          </div>
+
+          <div id="csvPanel" hidden>
+            <label class="field" for="csvText">Monthly kWh, a day or a year, or a utility interval file
+              <textarea id="csvText" spellcheck="false" placeholder="Start Datetime,Duration,Incoming Usage,Outgoing Usage,Net Usage,Unit,Net Cost&#10;2025-12-01 00:00:00,3600,0.43,0.0,0.43,kWh,0.14"></textarea>
+            </label>
+            <div class="row-actions">
+              <button type="button" id="pasteExample">Paste the temperate example</button>
+              <label class="file-label">Load a file
+                <input id="csvFile" type="file" accept=".csv,text/plain,text/csv">
+              </label>
+              <a href="scenarios/temperate-home.csv" download>Download example</a>
+            </div>
+            <p class="hint" id="csvStatus"></p>
+          </div>
+
+          <label class="field" for="diurnal">Daily shape
+            <select id="diurnal"></select>
+          </label>
+          <p class="hint" id="diurnalHint"></p>
+        </section>
+
+        <section class="panel" aria-labelledby="sun-heading">
+          <h2 id="sun-heading"><span>02</span> Sun and array</h2>
+          <label class="field" for="location">Starting climate
+            <select id="location"></select>
+          </label>
+          <div class="split">
+            <label class="field" for="lat">Latitude, degrees
+              <input id="lat" type="number" min="-65" max="65" step="0.1" inputmode="decimal">
+            </label>
+            <label class="field" for="yield">Specific yield, kWh per kW
+              <input id="yield" type="number" min="400" max="2200" step="10" inputmode="decimal">
+            </label>
+          </div>
+          <p class="hint">Specific yield is annual AC kilowatt-hours from 1 kW of panels at a latitude tilt, facing the equator, with a DC-to-AC ratio of 1.15. The city values are illustrative. Replace the number with a PVWatts result for a real roof.</p>
+          <label class="field" for="shape">Seasonal clearness
+            <select id="shape"></select>
+          </label>
+          <p class="hint" id="shapeHint"></p>
+          <label class="check" for="lockAim">
+            <input id="lockAim" type="checkbox" checked>
+            <span>Face the equator at a latitude tilt</span>
+          </label>
+          <div class="split">
+            <label class="field" for="tilt">Tilt, degrees
+              <input id="tilt" type="number" min="0" max="90" step="1" inputmode="decimal">
+            </label>
+            <label class="field" for="azimuth">Azimuth, degrees
+              <input id="azimuth" type="number" min="0" max="360" step="1" inputmode="decimal">
+            </label>
+          </div>
+          <p class="hint">Azimuth is a compass bearing: 180 is south, 90 is east, 270 is west, 0 is north. South of the equator the equator-facing aim is north, and the clearness pattern rotates so that local winter stays winter.</p>
+          <p class="yield-note" id="aimYield"></p>
+          <label class="field" for="extraLoss">Extra losses <output id="extraOut" for="extraLoss">0%</output>
+            <input id="extraLoss" type="range" min="0" max="30" step="1" value="0">
+          </label>
+          <p class="hint">Shading, soiling, and mismatch beyond what is already inside the specific yield.</p>
+          <label class="field" for="dcAc">DC-to-AC ratio <output id="dcAcOut" for="dcAc">1.15</output>
+            <input id="dcAc" type="range" min="0.9" max="1.8" step="0.05" value="1.15">
+          </label>
+          <p class="hint">Panel kilowatts divided by inverter kilowatts. Raising it lets a smaller inverter clip the brightest hours.</p>
+          <label class="check" for="weather">
+            <input id="weather" type="checkbox" checked>
+            <span>Repeat a weekly weather pattern</span>
+          </label>
+          <p class="hint">Seven day-types, brighter and dimmer, scaled so each month keeps the same total sun. Turn this off to size the battery for one repeated average day.</p>
+        </section>
+
+        <section class="panel" aria-labelledby="target-heading">
+          <h2 id="target-heading"><span>03</span> Targets and battery</h2>
+          <label class="field" for="offset">Annual offset <output id="offsetOut" for="offset">100%</output>
+            <input id="offset" type="range" min="0" max="150" step="1" value="100">
+          </label>
+          <p class="hint">Solar production over the year, divided by use over the year. Exports count.</p>
+          <label class="field" for="coverage">On-site coverage <output id="coverageOut" for="coverage">70%</output>
+            <input id="coverage" type="range" min="0" max="100" step="1" value="70">
+          </label>
+          <p class="hint">The share of use served by the panels or the battery in the hour it is needed.</p>
+          <div class="split">
+            <label class="field" for="rte">Round-trip efficiency
+              <input id="rte" type="number" min="70" max="100" step="1" inputmode="decimal">
+            </label>
+            <label class="field" for="reserve">Reserve, percent
+              <input id="reserve" type="number" min="0" max="50" step="1" inputmode="decimal">
+            </label>
+          </div>
+          <label class="field" for="cRate">Power limit, C-rate
+            <input id="cRate" type="number" min="0" max="2" step="0.1" inputmode="decimal">
+          </label>
+          <p class="hint">0.5C means a 10 kWh battery can charge or discharge at 5 kW. The limit uses nameplate capacity. The reserve is held back from daily shifting.</p>
+          <details class="rates">
+            <summary>Utility rates, for a bill sketch</summary>
+            <div class="split">
+              <label class="field" for="importRate">Import, $ per kWh
+                <input id="importRate" type="number" min="0" max="2" step="0.01" inputmode="decimal">
+              </label>
+              <label class="field" for="exportRate">Export credit, $ per kWh
+                <input id="exportRate" type="number" min="0" max="2" step="0.01" inputmode="decimal">
+              </label>
+            </div>
+            <p class="hint">This sketch ignores fixed charges, tiers, demand, and taxes.</p>
+          </details>
+          <button type="button" class="reset" id="reset">Reset to the example home</button>
+        </section>
+      </div>
+
+      <section class="result panel" id="result" aria-labelledby="result-heading">
+        <p class="kicker">Recommendation</p>
+        <h2 id="result-heading">Add solar and a battery.</h2>
+        <p class="target-line" id="targetLine"></p>
+        <p class="formula" id="formula"></p>
+        <div id="warnings"></div>
+        <div class="story" id="story"></div>
+
+        <h3>Where the kilowatt-hours go</h3>
+        <p class="bar-label" id="loadBarLabel">Of the house's use</p>
+        <div class="stack" id="loadStack"></div>
+        <ul class="legend" id="loadLegend"></ul>
+        <p class="bar-label" id="solarBarLabel">Of the solar production</p>
+        <div class="stack" id="solarStack"></div>
+        <ul class="legend" id="solarLegend"></ul>
+
+        <dl class="stats" id="stats"></dl>
+        <p class="bill" id="bill"></p>
+      </section>
+    </form>
+
+    <section class="charts" aria-label="Charts">
+      <figure class="chart-card">
+        <figcaption>
+          <h2>Month by month</h2>
+          <p>Load, solar production, and what still comes from the grid.</p>
+        </figcaption>
+        <ul class="legend inline">
+          <li><i class="swatch load"></i> Load</li>
+          <li><i class="swatch solar"></i> Solar</li>
+          <li><i class="swatch grid"></i> Grid import</li>
+        </ul>
+        <canvas id="monthChart" class="chart" width="640" height="280">Monthly energy chart</canvas>
+        <p class="readout" id="monthReadout"></p>
+      </figure>
+
+      <figure class="chart-card">
+        <figcaption>
+          <div class="chart-title">
+            <h2>One day</h2>
+            <div class="chart-controls">
+              <label>Month <select id="monthView"></select></label>
+              <label>Day <select id="dayMode">
+                <option value="typical">Typical solar day</option>
+                <option value="bright">Brightest day</option>
+                <option value="dim">Dimmest day</option>
+                <option value="average">Average of the month</option>
+              </select></label>
+            </div>
+          </div>
+          <p id="dayCaption"></p>
+        </figcaption>
+        <ul class="legend inline">
+          <li><i class="swatch load"></i> Load</li>
+          <li><i class="swatch solar"></i> Solar</li>
+          <li><i class="swatch grid"></i> Grid import</li>
+          <li><i class="swatch battery"></i> Battery state of charge</li>
+        </ul>
+        <canvas id="dayChart" class="chart" width="640" height="280">Daily profile chart</canvas>
+        <p class="readout" id="dayReadout"></p>
+      </figure>
+
+      <figure class="chart-card">
+        <figcaption>
+          <h2>Battery size and coverage</h2>
+          <p>The filled dot is the recommended size. The open dot is the knee, where another kilowatt-hour adds little coverage. The dashed line is the target.</p>
+        </figcaption>
+        <canvas id="sizeChart" class="chart" width="640" height="280">Battery sizing curve</canvas>
+        <p class="readout" id="sizeReadout"></p>
+      </figure>
+
+      <details class="table-wrap">
+        <summary>Monthly numbers</summary>
+        <div class="table-scroll">
+          <table id="monthTable"></table>
+        </div>
+      </details>
+    </section>
+
+    <section class="lesson" aria-labelledby="lesson-heading">
+      <h2 id="lesson-heading">How the sizing works</h2>
+      <div class="prose">
+        <h3>Two different questions</h3>
+        <p>Annual offset asks how many kilowatt-hours the panels produce over the year. On-site coverage asks how many of the house's kilowatt-hours are served, in the hour they are needed, by the panels or by the battery. A battery stores energy. It does not create it, and round-trip losses mean it returns less than it absorbed. Matching the year and matching the hour are different sizes.</p>
+        <h3>The consumption profile</h3>
+        <p>Twelve monthly bills are spread over the days of each month, then over the hours with the daily shape you choose. A pasted series of 24 values repeats every day. A series of 8,760 values is the year itself. A utility interval file, with a start time and incoming usage, is placed on those same clock hours. One day is repeated. A month with at least 14 days is kept, and a missing month copies the nearest month that has that many days. The clock is treated as solar time: the sun is highest at noon. There is no daylight-saving shift and no leap day.</p>
+        <h3>The sun</h3>
+        <p>Declination follows Cooper's formula. Plane-of-array irradiance follows the incidence-angle equation in Duffie and Beckman. Clear-sky global horizontal irradiance follows Haurwitz, so bright hours have a real peak. Monthly clearness then scales each month to a target total. The weekly weather pattern moves that total onto seven day-types — 1.21, 1.14, 1.06, 1.00, 0.82, 0.58, and 1.18 times a typical day, repeating from January 1 — and each month is rescaled so its total sun is unchanged. Each hour's clearness index goes through the Erbs correlation to split beam and diffuse. Diffuse light uses an isotropic sky, and the ground reflectance is 0.2.</p>
+        <p>That geometry is then scaled so a 1 kW array at a latitude tilt, facing the equator, with a DC-to-AC ratio of 1.15 and no extra losses, produces the specific yield you entered. Other tilts and azimuths keep the same climate scale, so aiming away from the equator lowers the annual total. The city yields are round test values, in the neighborhood of published PVWatts results for a fixed array. They are not a site survey.</p>
+        <h3>Dispatch and the battery</h3>
+        <p>Each hour, solar serves the house first. Surplus charges the battery up to its power limit and its usable capacity. Surplus beyond that is exported. A shortfall is drawn from the battery down to the reserve, then from the grid. The battery does not charge from the grid. Round-trip efficiency is split equally between charge and discharge. The power limit is the C-rate times nameplate capacity, held for the whole hour.</p>
+        <p>Solar kilowatts come from a direct ratio: annual use, times the offset target, divided by kilowatt-hours per kilowatt at this orientation, rounded to 0.1 kW. The battery comes from simulating the year at many capacities. The recommendation is the smallest pack that reaches the coverage target. The knee is where the slope falls below 0.4 percentage points of coverage per extra kilowatt-hour. If the target sits above the whole curve, the size shown is that knee. The sweep stops around two average days of use. Beyond that, the shortage is seasonal: a home battery cannot carry June's surplus into January.</p>
+        <p>With the weather pattern on, the battery also sees a dim day after a softer day. With it off, every day in a month is a copy of that month's average, and the battery only has to move energy from noon to evening. Real weeks contain longer grey stretches than this fixed pattern. Treat the result as the daily-shifting size under a stated weather sketch, and as a lower bound on backup storage.</p>
+        <h3>What this leaves out</h3>
+        <p>Tree and roof shading, snow, temperature, an inverter efficiency curve, and degradation are bundled into the specific yield and the extra-loss slider. The model has no time-of-use prices, no demand charges, and no grid charging. The reserve is energy set aside. It is not a simulated multi-day outage. An hourly step misses short spikes. Use the page to see the size of the problem. A buildable design still needs a weather file and a shade study.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p>Solar Sizing Lab is a static page. The simulation runs in your browser only. MIT License.</p>
+  </footer>
+  <noscript><p class="noscript">Enable JavaScript to run the simulation. The page has no server-side calculation.</p></noscript>
+  <script src="js/model.js"></script>
+  <script src="js/charts.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

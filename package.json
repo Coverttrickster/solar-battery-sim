@@ -1,0 +1,8 @@
+{
+  "name": "solar-battery-sim",
+  "private": true,
+  "description": "Browser solar and battery coverage simulator for GitHub Pages.",
+  "scripts": {
+    "test": "node --test tests/model.test.cjs"
+  }
+}

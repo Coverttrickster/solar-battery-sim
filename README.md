@@ -17,7 +17,7 @@ Open `index.html`
 ## Inputs
 
 - Twelve monthly bills, an annual total with a seasonal shape, or pasted data.
-- Pasted data can be 12 monthly kWh values, 24 hours of a typical day, or 8,760 hourly values. `scenarios/temperate-home.csv` is an example.
+- Pasted data can be 12 monthly kWh values, 24 hours of a typical day, 8,760 hourly values, or a utility interval export with a start time, a duration, and incoming usage. `scenarios/temperate-home.csv` and `scenarios/utility-interval-day.csv` are examples.
 - A climate preset, or your own latitude and specific yield (annual AC kWh per kW of panels).
 - An annual offset target and an on-site coverage target.
 
