@@ -12,7 +12,7 @@ Open `index.html`
 
 `https://coverttrickster.github.io/solar-battery-sim/`
 
-`.nojekyll` is present so GitHub Pages serves the files as they are.
+`.github/workflows/pages.yml` deploys the repository root on each push to `master`. `.nojekyll` is included so GitHub Pages serves the files as they are.
 
 ## Inputs
 
