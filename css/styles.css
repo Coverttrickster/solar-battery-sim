@@ -516,6 +516,12 @@ input[type="range"] {
   margin: 0.35rem 0;
 }
 
+.tier-label {
+  font-weight: 600;
+  font-size: 0.82rem;
+  min-width: 3.6rem;
+}
+
 .tou {
   display: grid;
   grid-template-columns: 2.35rem repeat(4, minmax(0, 1fr));

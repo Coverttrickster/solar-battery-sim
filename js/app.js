@@ -679,9 +679,9 @@
     if (after.forfeited > 1) {
       lines.push(payText(after.forfeited) + " of retail credit is left after the charges. It is not paid out.");
     } else if (after.total < -1 && after.surplusCredit < 0.5) {
-      lines.push("The tier credit is larger than the energy charges.");
+      lines.push("The energy charge is a credit.");
     }
-    lines.push("An export is credited at the same price as an import in that hour. The bill is the time-of-use energy charge, the monthly tier on imports, and the fixed charge. Payoff divides the installed price, minus any incentive, by the first-year savings.");
+    lines.push("An export is credited at the same price as an import in that hour. Kilowatt-hours inside a tier use that tier's price. The rest use the time-of-use price. Payoff divides the installed price, minus any incentive, by the first-year savings.");
     if (payoff.incentiveUsd > 0) lines.push("The incentive comes off the solar price first.");
     lines.push("Demand charges, taxes, rate increases, and degradation are left out.");
     $("bill").textContent = lines.join(" ");
@@ -822,49 +822,47 @@
     const list = $("tierList");
     list.replaceChildren();
     ratePlan.tiers.forEach((tier, index) => {
-      const last = index === ratePlan.tiers.length - 1;
       const row = document.createElement("div");
       row.className = "tier";
       row.dataset.index = String(index);
 
+      const name = document.createElement("span");
+      name.className = "tier-label";
+      name.textContent = "Tier " + (index + 1);
+
       const capLabel = document.createElement("label");
-      if (last) {
-        capLabel.textContent = index === 0 ? "All imported kWh" : "Above the tier before";
-      } else {
-        capLabel.append(document.createTextNode("Through "));
-        const cap = document.createElement("input");
-        cap.type = "number";
-        cap.className = "tier-cap";
-        cap.min = "0";
-        cap.step = "10";
-        cap.inputMode = "decimal";
-        cap.value = String(tier.upToKwh == null ? 0 : tier.upToKwh);
-        cap.setAttribute("aria-label", "Tier " + (index + 1) + " ends at this many kilowatt-hours a month");
-        capLabel.append(cap, document.createTextNode(" kWh"));
-      }
+      capLabel.append(document.createTextNode("Through "));
+      const cap = document.createElement("input");
+      cap.type = "number";
+      cap.className = "tier-cap";
+      cap.min = "0";
+      cap.step = "1";
+      cap.inputMode = "decimal";
+      cap.value = String(tier.upToKwh == null ? 15 : tier.upToKwh);
+      cap.setAttribute("aria-label", "Tier " + (index + 1) + " ends at this many kilowatt-hours a month");
+      capLabel.append(cap, document.createTextNode(" kWh"));
 
-      const adderLabel = document.createElement("label");
-      adderLabel.append(document.createTextNode("Adjustment "));
-      const adder = document.createElement("input");
-      adder.type = "number";
-      adder.className = "tier-adder";
-      adder.min = "-2";
-      adder.max = "2";
-      adder.step = "0.001";
-      adder.inputMode = "decimal";
-      adder.value = String(tier.adder);
-      adder.setAttribute("aria-label", "Tier " + (index + 1) + " adjustment, dollars per kilowatt-hour");
-      adderLabel.append(adder, document.createTextNode(" $/kWh"));
-      row.append(capLabel, adderLabel);
+      const priceLabel = document.createElement("label");
+      priceLabel.append(document.createTextNode("Price "));
+      const price = document.createElement("input");
+      price.type = "number";
+      price.className = "tier-price";
+      price.min = "0";
+      price.max = "5";
+      price.step = "0.01";
+      price.inputMode = "decimal";
+      price.placeholder = "Hour price";
+      price.value = tier.price == null ? "" : String(tier.price);
+      price.setAttribute("aria-label", "Tier " + (index + 1) + " price per kilowatt-hour. Blank keeps the hour's price.");
+      priceLabel.append(price, document.createTextNode(" $/kWh"));
+      row.append(name, capLabel, priceLabel);
 
-      if (!last) {
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.className = "tier-remove";
-        remove.dataset.index = String(index);
-        remove.textContent = "Remove";
-        row.appendChild(remove);
-      }
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "tier-remove";
+      remove.dataset.index = String(index);
+      remove.textContent = "Remove";
+      row.appendChild(remove);
       list.appendChild(row);
     });
     $("addTier").disabled = ratePlan.tiers.length >= 6;
@@ -934,9 +932,15 @@
     $("tierList").querySelectorAll(".tier").forEach((row) => {
       const tier = ratePlan.tiers[Number(row.dataset.index)];
       if (!tier) return;
-      const adderInput = row.querySelector(".tier-adder");
-      const adder = adderInput ? Number(adderInput.value) : NaN;
-      if (Number.isFinite(adder)) tier.adder = adder;
+      const priceInput = row.querySelector(".tier-price");
+      if (priceInput) {
+        const raw = priceInput.value.trim();
+        if (raw === "") tier.price = null;
+        else {
+          const price = Number(raw);
+          if (Number.isFinite(price)) tier.price = Math.max(0, price);
+        }
+      }
       const capInput = row.querySelector(".tier-cap");
       if (capInput) {
         const cap = Number(capInput.value);
@@ -978,19 +982,19 @@
   function addTier() {
     if (ratePlan.tiers.length >= 6) return;
     syncRatePlanFromDom();
-    const previous = ratePlan.tiers[ratePlan.tiers.length - 2];
-    const floor = previous && previous.upToKwh != null ? previous.upToKwh : 0;
-    ratePlan.tiers.splice(ratePlan.tiers.length - 1, 0, { upToKwh: floor + 200, adder: 0 });
-    ratePlan.tiers[ratePlan.tiers.length - 1].upToKwh = null;
+    const previous = ratePlan.tiers[ratePlan.tiers.length - 1];
+    const floor = previous && Number.isFinite(Number(previous.upToKwh)) ? Number(previous.upToKwh) : 0;
+    const base = ratePlan.periods[0];
+    const price = previous && Number.isFinite(previous.price) ? previous.price : (base && Number.isFinite(base.importRate) ? base.importRate : 0.38);
+    ratePlan.tiers.push({ upToKwh: floor + 15, price: price });
     renderTiers();
     schedule();
   }
 
   function removeTier(index) {
-    if (ratePlan.tiers.length <= 1 || index >= ratePlan.tiers.length - 1) return;
+    if (index < 0 || index >= ratePlan.tiers.length) return;
     syncRatePlanFromDom();
     ratePlan.tiers.splice(index, 1);
-    ratePlan.tiers[ratePlan.tiers.length - 1].upToKwh = null;
     renderTiers();
     schedule();
   }

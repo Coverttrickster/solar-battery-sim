@@ -267,7 +267,7 @@ test("exports match the import price, and only surplus kilowatt-hours are paid a
   near(arbitrage.forfeited, 1, 1e-9, "the extra dollar of retail credit expires");
 });
 
-test("the California schedule prices peak above noon and applies the baseline credit", () => {
+test("the California schedule prices peak above noon and starts with no tiers", () => {
   const schedule = SolarSim.californiaSchedule();
   assert.equal(schedule.grid[16][0], 3);
   assert.equal(schedule.grid[16][1], 2);
@@ -288,19 +288,20 @@ test("the California schedule prices peak above noon and applies the baseline cr
     if ((meta.weekday === 0 || meta.weekday === 6) && meta.hour === 16 && weekendPeak < 0) weekendPeak = i;
   }
   assert.ok(peak > 0 && noon > 0 && weekendPeak > 0);
+  assert.equal(schedule.tiers.length, 0);
   imports[peak] = 10;
   imports[noon] = 10;
   const priced = SolarSim.priceYear(imports, exports, schedule);
   const energy = 10 * 0.57 + 10 * 0.38;
-  const tiers = 20 * -0.085;
-  near(priced.total, energy + tiers + schedule.fixedMonthly * 12, 1e-6, "two summer hours");
-  near(priced.tiers, tiers, 1e-9, "baseline credit");
+  near(priced.tiers, 0, 1e-9, "no tier charge");
+  near(priced.energyImport, energy, 1e-9, "peak and noon use their hour prices");
+  near(priced.total, energy + schedule.fixedMonthly * 12, 1e-6, "two summer hours");
 
   const above = new Float64Array(SolarSim.HOURS);
   above[0] = 500;
-  const tiered = SolarSim.priceYear(above, exports, schedule);
-  near(tiered.tiers, 320 * -0.085, 1e-9, "credit stops at 320 kWh");
-  near(tiered.energyImport, 500 * 0.38, 1e-6, "January midnight is winter off-peak");
+  const plain = SolarSim.priceYear(above, exports, schedule);
+  near(plain.tiers, 0, 1e-9, "still no tier");
+  near(plain.energyImport, 500 * 0.38, 1e-6, "January midnight is winter off-peak");
 
   let expected = 0;
   for (let i = 0; i < SolarSim.HOURS; i++) {
@@ -319,6 +320,23 @@ test("the California schedule prices peak above noon and applies the baseline cr
   const credited = SolarSim.priceYear(imports, exports, schedule);
   near(credited.exportCredit - withExport.exportCredit, 4 * 0.57, 1e-9, "summer peak export credited at the import price");
   assert.ok(credited.total < withExport.total);
+});
+
+test("a tier price replaces the hour price until its max, in import order", () => {
+  const schedule = SolarSim.flatSchedule(0.9);
+  schedule.periods.push({ id: "cheap", name: "Cheap", importRate: 0.1 });
+  schedule.grid[0] = [1, 1, 1, 1];
+  schedule.tiers = [
+    { upToKwh: 100, price: 0.3 },
+    { upToKwh: null, price: null },
+  ];
+  const imports = new Float64Array(SolarSim.HOURS);
+  const exports = new Float64Array(SolarSim.HOURS);
+  imports[0] = 80;
+  imports[1] = 50;
+  const priced = SolarSim.priceYear(imports, exports, schedule);
+  near(priced.tiers, 100 * 0.3, 1e-9, "one hundred kilowatt-hours at the tier price");
+  near(priced.energyImport, 30 * 0.9, 1e-9, "the later kilowatt-hours keep the hour price");
 });
 
 test("removing a period remaps the grid back onto the base period", () => {

@@ -649,7 +649,7 @@
     return {
       periods: [{ id: "flat", name: "Flat", importRate: importRate }],
       grid: emptyGrid(0),
-      tiers: [{ upToKwh: null, adder: 0 }],
+      tiers: [],
       fixedMonthly: 0,
     };
   }
@@ -658,8 +658,7 @@
   // PG&E E-TOU-C (June 2026), SCE TOU-D-4-9PM (October 2026), and SDG&E TOU-DR1
   // (September 2026), rounded to the cent. Weights are about 5.5, 5.1, and 1.5
   // million customers. Exports are credited at that same retail price, as under
-  // NEM 2. The tier is a baseline credit near the PG&E 8.1¢ and SCE 9¢ credits,
-  // on a flat 320 kWh allowance. The fixed charge is the common base services charge.
+  // NEM 2. The fixed charge is the common base services charge.
   //
   // Net surplus compensation for a relevant period ending in December 2026,
   // rounded to the tenth of a cent: PG&E $0.02804, SCE $0.01943, SDG&E $0.02403,
@@ -681,10 +680,7 @@
     return {
       periods,
       grid,
-      tiers: [
-        { upToKwh: 320, adder: -0.085 },
-        { upToKwh: null, adder: 0 },
-      ],
+      tiers: [],
       fixedMonthly: 24,
     };
   }
@@ -715,13 +711,13 @@
       grid.push(next);
     }
 
-    const sourceTiers = source.tiers && source.tiers.length ? source.tiers : [{ upToKwh: null, adder: 0 }];
+    const sourceTiers = source.tiers && source.tiers.length ? source.tiers : [];
     const tiers = sourceTiers.slice(0, 6).map((tier) => {
       const cap = tier && tier.upToKwh != null ? Number(tier.upToKwh) : null;
-      const adder = tier ? Number(tier.adder) : 0;
+      const raw = tier && tier.price != null ? Number(tier.price) : null;
       return {
         upToKwh: cap != null && Number.isFinite(cap) ? Math.max(0, cap) : null,
-        adder: Number.isFinite(adder) ? clamp(adder, -2, 2) : 0,
+        price: raw != null && Number.isFinite(raw) ? clampRate(raw) : null,
       };
     });
 
@@ -753,20 +749,28 @@
     return flatSchedule(importRate);
   }
 
-  function tierCharge(kwh, tiers) {
-    let charge = 0;
-    let cursor = 0;
-    for (let i = 0; i < tiers.length; i++) {
+  // Price one hour's imports against the month's tiers. A tier price replaces
+  // the hour's rate for those kilowatt-hours. A blank price keeps the hour's rate.
+  // Kilowatt-hours past the last tier also keep the hour's rate.
+  function priceTierSlice(usedKwh, kwh, tiers, hourRate) {
+    let tierDollars = 0;
+    let hourDollars = 0;
+    let left = kwh;
+    let cursor = usedKwh;
+    for (let i = 0; i < tiers.length && left > 1e-12; i++) {
       const cap = tiers[i].upToKwh;
       const open = cap == null || !Number.isFinite(cap);
-      const upper = open ? kwh : Math.max(cursor, cap);
-      const slice = Math.max(0, Math.min(kwh, upper) - cursor);
-      charge += slice * tiers[i].adder;
-      cursor = open ? kwh : upper;
-      if (cursor >= kwh - 1e-9) return charge;
+      if (!open && cursor >= cap - 1e-9) continue;
+      const room = open ? left : cap - cursor;
+      const take = Math.min(left, room);
+      if (take <= 0) continue;
+      if (tiers[i].price == null) hourDollars += take * hourRate;
+      else tierDollars += take * tiers[i].price;
+      cursor += take;
+      left -= take;
     }
-    if (kwh > cursor && tiers.length) charge += (kwh - cursor) * tiers[tiers.length - 1].adder;
-    return charge;
+    if (left > 1e-12) hourDollars += left * hourRate;
+    return { tierDollars, hourDollars };
   }
 
   function priceYear(importKwh, exportKwh, schedule) {
@@ -776,20 +780,21 @@
     let exportCredit = 0;
     let importedKwh = 0;
     let exportedKwh = 0;
-    const monthlyImport = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const monthlyUsed = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let tiers = 0;
     for (let i = 0; i < count; i++) {
       const meta = HOUR_META[i];
       const period = priced.periods[priced.grid[meta.hour][rateColumn(meta)]];
       const imported = importKwh[i] || 0;
       const exported = exportKwh ? exportKwh[i] || 0 : 0;
-      energyImport += imported * period.importRate;
+      const slice = priceTierSlice(monthlyUsed[meta.month], imported, priced.tiers, period.importRate);
+      energyImport += slice.hourDollars;
+      tiers += slice.tierDollars;
       exportCredit += exported * period.importRate;
       importedKwh += imported;
       exportedKwh += exported;
-      monthlyImport[meta.month] += imported;
+      monthlyUsed[meta.month] += imported;
     }
-    let tiers = 0;
-    for (let month = 0; month < 12; month++) tiers += tierCharge(monthlyImport[month], priced.tiers);
     const fixed = priced.fixedMonthly * 12;
     const surplusKwh = Math.max(0, exportedKwh - importedKwh);
     const surplusCredit = surplusKwh * NET_SURPLUS_RATE;
@@ -904,9 +909,7 @@
     if (!(annualLoad > 0)) return { error: "Enter a consumption profile that is greater than zero." };
 
     const weather = Boolean(input.weather);
-    const monthlyKt = input.monthlyKt && input.monthlyKt.length === 12
-      ? input.monthlyKt
-      : ktSeries(input.shape || "balanced", input.lat);
+    const monthlyKt = input.monthlyKt && input.monthlyKt.length === 12 ? input.monthlyKt : ktSeries(input.shape || "balanced", input.lat);
     const reference = referenceOrientation(input.lat);
     const poaRef = preparePoa(input.lat, reference.tilt, reference.azimuth, monthlyKt, weather);
     const climateScale = calibrateClimate(poaRef, input.specificYield);
@@ -915,12 +918,8 @@
       return { error: "Could not anchor this latitude to that specific yield. Try a value between 700 and 2,000." };
     }
 
-    const sameAim =
-      Math.abs(input.tilt - reference.tilt) < 0.05 &&
-      angularDifference(input.azimuth, reference.azimuth) < 0.05;
-    const poa = sameAim
-      ? poaRef
-      : preparePoa(input.lat, input.tilt, input.azimuth, monthlyKt, weather);
+    const sameAim = Math.abs(input.tilt - reference.tilt) < 0.05 && angularDifference(input.azimuth, reference.azimuth) < 0.05;
+    const poa = sameAim ? poaRef : preparePoa(input.lat, input.tilt, input.azimuth, monthlyKt, weather);
 
     const perKwAtReference = annualPerKw(poaRef, input.dcAcRatio, climateScale, input.extraLoss).kwhPerKw;
     const perKwAtArray = annualPerKw(poa, input.dcAcRatio, climateScale, input.extraLoss).kwhPerKw;
