@@ -15,6 +15,9 @@
  *      array at a DC/AC ratio of 1.15 produces the specific yield.
  *   4. Size solar from annual energy. A battery does not create kWh.
  *   5. Dispatch self-consumption and size the battery from on-site coverage.
+ *   6. Price the year on a time-of-use grid. Imports and exports use the same
+ *      retail price. A year-end true-up pays net surplus kilowatt-hours and
+ *      does not pay out leftover retail credit. Then monthly tiers and a fixed charge.
  *
  * No network, no build step. The browser and the Node tests both load this file.
  */
@@ -32,11 +35,12 @@
   const REF_DC_AC = 1.15;
   const HOURS = 8760;
   const KNEE_SLOPE = 0.004;
+  // 1 January 2026 is a Thursday. Sunday is 0. The year has no leap day.
+  const YEAR_START_WEEKDAY = 4;
 
   const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
   const MONTH_NAMES = [
-    "January", "February", "March", "April", "May", "June",
-    "July", "August", "September", "October", "November", "December",
+    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
   ];
   const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -48,7 +52,14 @@
         let n = day + 1;
         for (let earlier = 0; earlier < month; earlier++) n += MONTH_DAYS[earlier];
         for (let hour = 0; hour < 24; hour++) {
-          HOUR_META.push({ month, day, hour, n, index });
+          HOUR_META.push({
+            month,
+            day,
+            hour,
+            n,
+            index,
+            weekday: (YEAR_START_WEEKDAY + (n - 1)) % 7,
+          });
           index += 1;
         }
       }
@@ -611,6 +622,224 @@
     return rows;
   }
 
+  // Four columns: summer weekday, summer weekend, winter weekday, winter weekend.
+  // Summer is June through September, the season the big California utilities use.
+  const RATE_COLUMNS = [
+    { id: "summerWeekday", season: "Jun–Sep", days: "weekdays", short: "summer weekdays", detail: "June through September, Monday through Friday" },
+    { id: "summerWeekend", season: "Jun–Sep", days: "weekends", short: "summer weekends", detail: "June through September, Saturday and Sunday" },
+    { id: "winterWeekday", season: "Oct–May", days: "weekdays", short: "winter weekdays", detail: "October through May, Monday through Friday" },
+    { id: "winterWeekend", season: "Oct–May", days: "weekends", short: "winter weekends", detail: "October through May, Saturday and Sunday" },
+  ];
+
+  function rateColumn(meta) {
+    const summer = meta.month >= 5 && meta.month <= 8;
+    const weekend = meta.weekday === 0 || meta.weekday === 6;
+    return (summer ? 0 : 2) + (weekend ? 1 : 0);
+  }
+
+  function emptyGrid(periodIndex) {
+    const grid = [];
+    for (let hour = 0; hour < 24; hour++) {
+      grid.push([periodIndex, periodIndex, periodIndex, periodIndex]);
+    }
+    return grid;
+  }
+
+  function flatSchedule(importRate) {
+    return {
+      periods: [{ id: "flat", name: "Flat", importRate: importRate }],
+      grid: emptyGrid(0),
+      tiers: [{ upToKwh: null, adder: 0 }],
+      fixedMonthly: 0,
+    };
+  }
+
+  // Import prices are a customer-weighted blend of the 2026 residential schedules
+  // PG&E E-TOU-C (June 2026), SCE TOU-D-4-9PM (October 2026), and SDG&E TOU-DR1
+  // (September 2026), rounded to the cent. Weights are about 5.5, 5.1, and 1.5
+  // million customers. Exports are credited at that same retail price, as under
+  // NEM 2. The tier is a baseline credit near the PG&E 8.1¢ and SCE 9¢ credits,
+  // on a flat 320 kWh allowance. The fixed charge is the common base services charge.
+  //
+  // Net surplus compensation for a relevant period ending in December 2026,
+  // rounded to the tenth of a cent: PG&E $0.02804, SCE $0.01943, SDG&E $0.02403,
+  // weighted by those same customer counts.
+  const NET_SURPLUS_RATE = 0.024;
+
+  function californiaSchedule() {
+    const periods = [
+      { id: "off", name: "Off-peak", importRate: 0.38 },
+      { id: "winter-peak", name: "Winter peak", importRate: 0.47 },
+      { id: "summer-weekend", name: "Summer weekend", importRate: 0.51 },
+      { id: "summer-peak", name: "Summer peak", importRate: 0.57 },
+    ];
+    const grid = [];
+    for (let hour = 0; hour < 24; hour++) {
+      const peak = hour >= 16 && hour < 21;
+      grid.push(peak ? [3, 2, 1, 1] : [0, 0, 0, 0]);
+    }
+    return {
+      periods,
+      grid,
+      tiers: [
+        { upToKwh: 320, adder: -0.085 },
+        { upToKwh: null, adder: 0 },
+      ],
+      fixedMonthly: 24,
+    };
+  }
+
+  function clampRate(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return 0;
+    return clamp(number, 0, 5);
+  }
+
+  function normalizeSchedule(schedule) {
+    const source = schedule && schedule.periods && schedule.periods.length ? schedule : flatSchedule(0);
+    const periods = source.periods.slice(0, 8).map((period, index) => ({
+      id: period && period.id ? String(period.id) : "p" + index,
+      name: period && period.name ? String(period.name).slice(0, 40) : "Period " + (index + 1),
+      importRate: clampRate(period && period.importRate),
+    }));
+    if (!periods.length) periods.push({ id: "flat", name: "Flat", importRate: 0 });
+
+    const grid = [];
+    for (let hour = 0; hour < 24; hour++) {
+      const row = source.grid && source.grid[hour];
+      const next = [];
+      for (let col = 0; col < 4; col++) {
+        const raw = row ? Number(row[col]) : 0;
+        next.push(Number.isInteger(raw) && raw >= 0 && raw < periods.length ? raw : 0);
+      }
+      grid.push(next);
+    }
+
+    const sourceTiers = source.tiers && source.tiers.length ? source.tiers : [{ upToKwh: null, adder: 0 }];
+    const tiers = sourceTiers.slice(0, 6).map((tier) => {
+      const cap = tier && tier.upToKwh != null ? Number(tier.upToKwh) : null;
+      const adder = tier ? Number(tier.adder) : 0;
+      return {
+        upToKwh: cap != null && Number.isFinite(cap) ? Math.max(0, cap) : null,
+        adder: Number.isFinite(adder) ? clamp(adder, -2, 2) : 0,
+      };
+    });
+
+    const fixed = Number(source.fixedMonthly);
+    return {
+      periods,
+      grid,
+      tiers,
+      fixedMonthly: Number.isFinite(fixed) ? clamp(fixed, 0, 500) : 0,
+    };
+  }
+
+  function reindexGrid(grid, removedIndex) {
+    for (let hour = 0; hour < grid.length; hour++) {
+      for (let col = 0; col < grid[hour].length; col++) {
+        const value = grid[hour][col];
+        if (value === removedIndex) grid[hour][col] = 0;
+        else if (value > removedIndex) grid[hour][col] = value - 1;
+      }
+    }
+    return grid;
+  }
+
+  function resolveSchedule(input) {
+    if (input && input.schedule && input.schedule.periods && input.schedule.periods.length) {
+      return normalizeSchedule(input.schedule);
+    }
+    const importRate = input && Number.isFinite(input.importRate) ? input.importRate : 0;
+    return flatSchedule(importRate);
+  }
+
+  function tierCharge(kwh, tiers) {
+    let charge = 0;
+    let cursor = 0;
+    for (let i = 0; i < tiers.length; i++) {
+      const cap = tiers[i].upToKwh;
+      const open = cap == null || !Number.isFinite(cap);
+      const upper = open ? kwh : Math.max(cursor, cap);
+      const slice = Math.max(0, Math.min(kwh, upper) - cursor);
+      charge += slice * tiers[i].adder;
+      cursor = open ? kwh : upper;
+      if (cursor >= kwh - 1e-9) return charge;
+    }
+    if (kwh > cursor && tiers.length) charge += (kwh - cursor) * tiers[tiers.length - 1].adder;
+    return charge;
+  }
+
+  function priceYear(importKwh, exportKwh, schedule) {
+    const priced = normalizeSchedule(schedule);
+    const count = Math.min(HOURS, importKwh ? importKwh.length : 0);
+    let energyImport = 0;
+    let exportCredit = 0;
+    let importedKwh = 0;
+    let exportedKwh = 0;
+    const monthlyImport = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for (let i = 0; i < count; i++) {
+      const meta = HOUR_META[i];
+      const period = priced.periods[priced.grid[meta.hour][rateColumn(meta)]];
+      const imported = importKwh[i] || 0;
+      const exported = exportKwh ? exportKwh[i] || 0 : 0;
+      energyImport += imported * period.importRate;
+      exportCredit += exported * period.importRate;
+      importedKwh += imported;
+      exportedKwh += exported;
+      monthlyImport[meta.month] += imported;
+    }
+    let tiers = 0;
+    for (let month = 0; month < 12; month++) tiers += tierCharge(monthlyImport[month], priced.tiers);
+    const fixed = priced.fixedMonthly * 12;
+    const surplusKwh = Math.max(0, exportedKwh - importedKwh);
+    const surplusCredit = surplusKwh * NET_SURPLUS_RATE;
+    let energyBill = energyImport + tiers;
+    let unusedCredit = exportCredit;
+    if (energyBill > 0 && unusedCredit > 0) {
+      const used = Math.min(energyBill, unusedCredit);
+      energyBill -= used;
+      unusedCredit -= used;
+    }
+    const forfeited = Math.max(0, unusedCredit - surplusCredit);
+    energyBill -= surplusCredit;
+    return {
+      total: energyBill + fixed,
+      energyImport,
+      exportCredit,
+      importedKwh,
+      exportedKwh,
+      surplusKwh,
+      surplusCredit,
+      forfeited,
+      tiers,
+      fixed,
+    };
+  }
+
+  // Time-weighted mean of the import price. Each hour of the year counts once,
+  // so summer is four months and weekends are two days in seven. Tiers and the
+  // fixed charge are not included.
+  function averageImportRate(schedule) {
+    const priced = normalizeSchedule(schedule);
+    let total = 0;
+    for (let i = 0; i < HOURS; i++) {
+      const meta = HOUR_META[i];
+      total += priced.periods[priced.grid[meta.hour][rateColumn(meta)]].importRate;
+    }
+    return total / HOURS;
+  }
+
+  function payoffYears(cost, savings) {
+    if (!(savings > 1)) return null;
+    if (!(cost > 0)) return 0;
+    return cost / savings;
+  }
+
+  function moneyInput(value, fallback, min, max) {
+    const number = Number.isFinite(value) ? value : fallback;
+    return clamp(number, min, max);
+  }
+
   function validate(input) {
     if (!input) return "Nothing to simulate.";
     if (!Number.isFinite(input.lat) || input.lat < -65 || input.lat > 65) {
@@ -708,7 +937,8 @@
       cRate: input.cRate,
     };
 
-    const solarOnly = dispatch(load, produced.ac, Object.assign({ kwh: 0 }, batteryBase), false).totals;
+    const solarOnlyRun = dispatch(load, produced.ac, Object.assign({ kwh: 0 }, batteryBase), true);
+    const solarOnly = solarOnlyRun.totals;
     const dailyAvg = annualLoad / 365;
     const capKwh = clamp(Math.ceil(dailyAvg * 2), 24, 80);
     const curve = batterySweep(load, produced.ac, batteryBase, capKwh);
@@ -767,10 +997,21 @@
       warnings.push("This offset target produces no solar energy, so the battery has nothing to store. On-site coverage stays at the solar-only share.");
     }
 
-    const importRate = Number.isFinite(input.importRate) ? input.importRate : 0;
-    const exportRate = Number.isFinite(input.exportRate) ? input.exportRate : 0;
-    const billBefore = annualLoad * importRate;
-    const billAfter = totals.gridImport * importRate - totals.gridExport * exportRate;
+    const schedule = resolveSchedule(input);
+    const pricedBefore = priceYear(load, null, schedule);
+    const pricedSolar = priceYear(solarOnlyRun.series.gridImport, solarOnlyRun.series.gridExport, schedule);
+    const pricedAfter = priceYear(traced.series.gridImport, traced.series.gridExport, schedule);
+    const savings = pricedBefore.total - pricedAfter.total;
+    const solarOnlySavings = pricedBefore.total - pricedSolar.total;
+    const batterySavings = pricedSolar.total - pricedAfter.total;
+    const solarUsdPerW = moneyInput(input.solarUsdPerW, 2.8, 0, 20);
+    const batteryUsdPerKwh = moneyInput(input.batteryUsdPerKwh, 1000, 0, 10000);
+    const incentiveUsd = moneyInput(input.incentiveUsd, 0, 0, 10000000);
+    const solarCost = solarKw * 1000 * solarUsdPerW;
+    const batteryCost = batteryKwh * batteryUsdPerKwh;
+    const solarNet = Math.max(0, solarCost - incentiveUsd);
+    const netCost = Math.max(0, solarCost + batteryCost - incentiveUsd);
+    const batteryNet = Math.max(0, netCost - solarNet);
 
     return {
       solarKw,
@@ -801,11 +1042,25 @@
       monthly: monthlyBreakdown(load, produced.ac, traced),
       curve,
       bill: {
-        before: billBefore,
-        after: billAfter,
-        savings: billBefore - billAfter,
-        importRate,
-        exportRate,
+        before: pricedBefore,
+        after: pricedAfter,
+        solarOnly: pricedSolar,
+        savings,
+        solarOnlySavings,
+        batterySavings,
+        payoff: {
+          solarUsdPerW,
+          batteryUsdPerKwh,
+          incentiveUsd,
+          solarCost,
+          batteryCost,
+          netCost,
+          solarNet,
+          batteryNet,
+          years: payoffYears(netCost, savings),
+          solarOnlyYears: payoffYears(solarNet, solarOnlySavings),
+          batteryYears: payoffYears(batteryNet, batterySavings),
+        },
       },
       battery: {
         nameplate: batteryKwh,
@@ -1390,14 +1645,18 @@
       reserve: 0.1,
       rte: 0.9,
       cRate: 0.5,
-      importRate: 0.18,
-      exportRate: 0.07,
+      schedule: californiaSchedule(),
+      solarUsdPerW: 2.8,
+      batteryUsdPerKwh: 1000,
+      incentiveUsd: 0,
       weather: true,
     };
   }
 
   return {
     HOURS,
+    YEAR_START_WEEKDAY,
+    HOUR_META,
     MONTH_DAYS,
     MONTH_NAMES,
     MONTH_SHORT,
@@ -1409,6 +1668,14 @@
     LOAD_PRESETS,
     DIURNAL,
     SEASONS,
+    RATE_COLUMNS,
+    NET_SURPLUS_RATE,
+    californiaSchedule,
+    flatSchedule,
+    normalizeSchedule,
+    reindexGrid,
+    priceYear,
+    averageImportRate,
     ktSeries,
     referenceOrientation,
     distributeAnnual,

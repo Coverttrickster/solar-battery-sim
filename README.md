@@ -23,6 +23,10 @@ Open `index.html`
 
 The city yields are round teaching numbers in the neighborhood of PVWatts for a fixed, equator-facing array. For a real roof, replace the specific yield with a PVWatts result.
 
+## Rates and the bill
+
+The recommendation leads with the annual bill before solar, the bill after the recommended system, and the simple payoff. Import prices start as a rounded 2026 blend of PG&E E-TOU-C, SCE TOU-D-4-9PM, and SDG&E TOU-DR1. Exports are credited at that same retail price. At the end of the year, unused retail credit is not paid out, and kilowatt-hours exported beyond the year's imports are paid at 2.4¢. The grid is painted by dragging a rectangle: a drag that starts on the selected period clears back to the first period. Tiers add a monthly adjustment, and the default is a baseline credit on the first 320 kWh. Payoff is the installed price minus incentives, divided by the first-year savings. The federal residential credit is left at zero because it ended in 2025.
+
 ## Model
 
 The physics and the sizing search live in `js/model.js`, with no DOM and no dependencies. `js/app.js` is the page. `js/charts.js` draws the canvases.

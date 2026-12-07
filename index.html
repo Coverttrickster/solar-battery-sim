@@ -23,7 +23,7 @@
         <h1>Solar Sizing Lab</h1>
       </div>
     </div>
-    <p class="lede">Size a solar array and a home battery against a year of utility use. Solar is sized to produce the annual energy you ask for. The battery is sized to put that energy on the hours the house actually uses it.</p>
+    <p class="lede">Size a solar array and a home battery against a year of utility use, and read the bill before and after. Solar is sized to produce the annual energy you ask for. The battery is sized to put that energy on the hours the house actually uses it. Payoff is the installed price divided by the first-year savings.</p>
   </header>
 
   <main>
@@ -155,40 +155,81 @@
             <input id="cRate" type="number" min="0" max="2" step="0.1" inputmode="decimal">
           </label>
           <p class="hint">0.5C means a 10 kWh battery can charge or discharge at 5 kW. The limit uses nameplate capacity. The reserve is held back from daily shifting.</p>
-          <details class="rates">
-            <summary>Utility rates, for a bill sketch</summary>
-            <div class="split">
-              <label class="field" for="importRate">Import, $ per kWh
-                <input id="importRate" type="number" min="0" max="2" step="0.01" inputmode="decimal">
-              </label>
-              <label class="field" for="exportRate">Export credit, $ per kWh
-                <input id="exportRate" type="number" min="0" max="2" step="0.01" inputmode="decimal">
-              </label>
-            </div>
-            <p class="hint">This sketch ignores fixed charges, tiers, demand, and taxes.</p>
-          </details>
-          <button type="button" class="reset" id="reset">Reset to the example home</button>
         </section>
       </div>
 
-      <section class="result panel" id="result" aria-labelledby="result-heading">
-        <p class="kicker">Recommendation</p>
-        <h2 id="result-heading">Add solar and a battery.</h2>
-        <p class="target-line" id="targetLine"></p>
-        <p class="formula" id="formula"></p>
-        <div id="warnings"></div>
-        <div class="story" id="story"></div>
+      <div class="result-hold">
+        <section class="result panel" id="result" aria-labelledby="result-heading">
+          <p class="kicker">Recommendation</p>
+          <h2 id="result-heading">Add solar and a battery.</h2>
+          <div class="bill-hero" id="billHero"></div>
+          <div class="bill-hero size-hero" id="sizeHero"></div>
+          <p class="target-line" id="targetLine"></p>
+          <p class="formula" id="formula"></p>
+          <p class="bill" id="bill"></p>
+          <div id="warnings"></div>
+          <div class="story" id="story"></div>
 
-        <h3>Where the kilowatt-hours go</h3>
-        <p class="bar-label" id="loadBarLabel">Of the house's use</p>
-        <div class="stack" id="loadStack"></div>
-        <ul class="legend" id="loadLegend"></ul>
-        <p class="bar-label" id="solarBarLabel">Of the solar production</p>
-        <div class="stack" id="solarStack"></div>
-        <ul class="legend" id="solarLegend"></ul>
+          <h3>Where the kilowatt-hours go</h3>
+          <p class="bar-label" id="loadBarLabel">Of the house's use</p>
+          <div class="stack" id="loadStack"></div>
+          <ul class="legend" id="loadLegend"></ul>
+          <p class="bar-label" id="solarBarLabel">Of the solar production</p>
+          <div class="stack" id="solarStack"></div>
+          <ul class="legend" id="solarLegend"></ul>
 
-        <dl class="stats" id="stats"></dl>
-        <p class="bill" id="bill"></p>
+          <dl class="stats" id="stats"></dl>
+        </section>
+      </div>
+
+      <section class="panel rate-panel" id="ratePanel" aria-labelledby="rate-heading">
+        <h2 id="rate-heading"><span>04</span> Utility rates
+          <button type="button" class="widen-rates" id="widenRates" aria-expanded="false" aria-controls="rateEditor">Edit rates</button>
+        </h2>
+        <div class="rate-summary rate-fold" id="rateSummary">
+          <div>
+            <p class="rate-average"><span>Average import price</span> <strong id="rateAverage"></strong></p>
+            <p class="hint">Per kilowatt-hour, averaged over every hour of 2026. Exports are credited at the same price. Kilowatt-hours left over at the end of the year are paid at 2.4¢. The monthly tier and the fixed charge are separate.</p>
+          </div>
+        </div>
+        <div class="rate-editor rate-fold" id="rateEditor">
+        <div>
+        <p class="hint">Prices start as a 2026 California average: PG&E E-TOU-C, SCE TOU-D-4-9PM, and SDG&E TOU-DR1, weighted by customers and rounded to the cent. An export is credited at the same price as an import in that hour. Retail credit left at the end of the year is not paid out. If the year exported more kilowatt-hours than it imported, those extra kilowatt-hours are paid at 2.4¢. Paint the grid to build another schedule.</p>
+        <div id="periodList" class="periods"></div>
+        <div class="row-actions">
+          <button type="button" id="addPeriod">Add a period</button>
+        </div>
+        <p class="hint" id="brushHint"></p>
+        <div id="touGrid" class="tou" role="group" aria-label="Time-of-use rates by hour and kind of day"></div>
+        <p class="hint" id="rateStatus" aria-live="polite"></p>
+        <p class="hint">Summer is June through September. Weekends are Saturday and Sunday on the 2026 calendar, which starts on a Thursday and has no leap day. The clock is solar time, with no daylight-saving shift. The first period is what a clear returns to.</p>
+
+        <h3>Monthly tiers</h3>
+        <p class="hint">Each limit is the monthly import where that tier ends, counted from zero. The last tier covers whatever is left. The adjustment is added to the time-of-use price. A negative amount is a credit. The default takes 8.5¢ off the first 320 kWh, near the PG&E and SCE baseline credits.</p>
+        <div id="tierList"></div>
+        <div class="row-actions">
+          <button type="button" id="addTier">Add a tier</button>
+        </div>
+        <label class="field" for="fixedMonthly">Fixed charge, $ per month
+          <input id="fixedMonthly" type="number" min="0" max="500" step="1" inputmode="decimal" value="24">
+        </label>
+        </div>
+        </div>
+
+        <h3>Installed price</h3>
+        <div class="split">
+          <label class="field" for="solarPrice">Solar, $ per watt
+            <input id="solarPrice" type="number" min="0" max="20" step="0.05" inputmode="decimal" value="2.8">
+          </label>
+          <label class="field" for="batteryPrice">Battery, $ per kWh
+            <input id="batteryPrice" type="number" min="0" max="10000" step="10" inputmode="decimal" value="1000">
+          </label>
+        </div>
+        <label class="field" for="incentive">Upfront incentives, $
+          <input id="incentive" type="number" min="0" max="1000000" step="100" inputmode="decimal" value="0">
+        </label>
+        <p class="hint">Round 2026 cash prices. The federal residential credit ended in 2025, so the incentive starts at zero. Payoff divides the price, after that incentive, by the first-year bill savings.</p>
+        <button type="button" class="reset" id="reset">Reset to the example home</button>
       </section>
     </form>
 
@@ -264,8 +305,12 @@
         <p>Each hour, solar serves the house first. Surplus charges the battery up to its power limit and its usable capacity. Surplus beyond that is exported. A shortfall is drawn from the battery down to the reserve, then from the grid. The battery does not charge from the grid. Round-trip efficiency is split equally between charge and discharge. The power limit is the C-rate times nameplate capacity, held for the whole hour.</p>
         <p>Solar kilowatts come from a direct ratio: annual use, times the offset target, divided by kilowatt-hours per kilowatt at this orientation, rounded to 0.1 kW. The battery comes from simulating the year at many capacities. The recommendation is the smallest pack that reaches the coverage target. The knee is where the slope falls below 0.4 percentage points of coverage per extra kilowatt-hour. If the target sits above the whole curve, the size shown is that knee. The sweep stops around two average days of use. Beyond that, the shortage is seasonal: a home battery cannot carry June's surplus into January.</p>
         <p>With the weather pattern on, the battery also sees a dim day after a softer day. With it off, every day in a month is a copy of that month's average, and the battery only has to move energy from noon to evening. Real weeks contain longer grey stretches than this fixed pattern. Treat the result as the daily-shifting size under a stated weather sketch, and as a lower bound on backup storage.</p>
+        <h3>The bill</h3>
+        <p>Each hour is an import at the period painted on that kind of day. An export in that hour is credited at the same price. The before bill prices the whole load as imports. The after bill prices what still comes from the grid, then subtracts those credits. At the end of the year, retail credit that is still unused is not paid out. If the year exported more kilowatt-hours than it imported, only those extra kilowatt-hours are paid, at 2.4¢. Tiers then walk the imported kilowatt-hours of each month, and a fixed charge is added to both bills, so it changes the totals and not the savings.</p>
+        <p>Import prices start from the 2026 blend in the rate panel. The 2.4¢ rate is a rounded December 2026 blend of the net surplus compensation rates: PG&E 2.804¢, SCE 1.943¢, and SDG&E 2.403¢, on the same customer weights. The grid is a sketch you can repaint, not a utility tariff. Summer is June through September. The modeled year starts on Thursday, 1 January 2026.</p>
+        <p>Payoff divides the installed price, minus the incentive you enter, by the first-year savings. Solar alone is priced on its own. The battery's payoff uses only the extra savings the battery creates. Any incentive comes off the solar price first.</p>
         <h3>What this leaves out</h3>
-        <p>Tree and roof shading, snow, temperature, an inverter efficiency curve, and degradation are bundled into the specific yield and the extra-loss slider. The model has no time-of-use prices, no demand charges, and no grid charging. The reserve is energy set aside. It is not a simulated multi-day outage. An hourly step misses short spikes. Use the page to see the size of the problem. A buildable design still needs a weather file and a shade study.</p>
+        <p>Tree and roof shading, snow, temperature, an inverter efficiency curve, and degradation are bundled into the specific yield and the extra-loss slider. The bill has no demand charges, minimum bills, non-bypassable charges, or taxes, and the battery still does not charge from the grid. The reserve is energy set aside. It is not a simulated multi-day outage. An hourly step misses short spikes. Payoff does not escalate rates, wear out the equipment, or price a loan. Use the page to see the size of the problem. A buildable design still needs a weather file, a shade study, and the tariff that is actually on the bill.</p>
       </div>
     </section>
   </main>

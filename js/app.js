@@ -20,6 +20,12 @@
   let presetId = "temperate";
   let lastResult = null;
   let frame = 0;
+  let ratePlan = null;
+  let brush = 0;
+  let cellEls = [];
+  let drag = null;
+  let previewCells = [];
+  let ignoreClickUntil = 0;
 
   const $ = (id) => document.getElementById(id);
 
@@ -62,8 +68,13 @@
     $("rte").value = String(example.rte * 100);
     $("reserve").value = String(example.reserve * 100);
     $("cRate").value = String(example.cRate);
-    $("importRate").value = String(example.importRate);
-    $("exportRate").value = String(example.exportRate);
+    ratePlan = SolarSim.californiaSchedule();
+    brush = ratePlan.periods.length - 1;
+    $("solarPrice").value = String(example.solarUsdPerW);
+    $("batteryPrice").value = String(example.batteryUsdPerKwh);
+    $("incentive").value = String(example.incentiveUsd);
+    $("fixedMonthly").value = String(ratePlan.fixedMonthly);
+    renderRateEditor();
     $("diurnal").value = example.diurnal;
     $("season").value = "mildSummer";
     $("monthView").value = "6";
@@ -168,9 +179,12 @@
     const rte = readNumber("rte");
     const reserve = readNumber("reserve");
     const cRate = readNumber("cRate");
-    const importRate = readNumber("importRate");
-    const exportRate = readNumber("exportRate");
-    const numbers = [lat, specificYield, tilt, azimuth, rte, reserve, cRate, importRate, exportRate];
+    syncRatePlanFromDom();
+    const solarUsdPerW = readNumber("solarPrice");
+    const batteryUsdPerKwh = readNumber("batteryPrice");
+    const incentiveUsd = readNumber("incentive");
+    const fixedMonthly = readNumber("fixedMonthly");
+    const numbers = [lat, specificYield, tilt, azimuth, rte, reserve, cRate, solarUsdPerW, batteryUsdPerKwh, incentiveUsd, fixedMonthly];
     if (numbers.some((value) => value == null)) return { error: "Check the numeric inputs. One of them is empty or not a number." };
 
     let monthlyKwh = monthValues();
@@ -204,8 +218,10 @@
       reserve: reserve / 100,
       rte: rte / 100,
       cRate,
-      importRate,
-      exportRate,
+      schedule: ratePlan,
+      solarUsdPerW,
+      batteryUsdPerKwh,
+      incentiveUsd,
       weather: $("weather").checked,
     };
   }
@@ -367,6 +383,8 @@
     $("loadLegend").replaceChildren();
     $("solarLegend").replaceChildren();
     $("stats").replaceChildren();
+    $("billHero").replaceChildren();
+    $("sizeHero").replaceChildren();
     $("bill").textContent = "";
     lastResult = null;
   }
@@ -444,7 +462,7 @@
     lastResult = result;
     const solarText = fmt.kw(result.solarKw) + " kW";
     const batteryText = fmt.kwh1(result.batteryKwh) + " kWh";
-    $("result-heading").textContent = "Add " + solarText + " of solar and " + batteryText + " of battery.";
+    renderBill(result, solarText, batteryText);
     $("targetLine").textContent = "Sized for a " + fmt.pct(result.offsetTarget) + " annual offset and " + fmt.pct(result.coverageTarget) + " on-site coverage. The simulated offset is " + fmt.pct1(result.totals.offset) + ".";
     $("formula").textContent = solarText + " ≈ " + fmt.kwh(result.annualLoad) + " kWh × " + fmt.pct(result.offsetTarget) + " ÷ " + fmt.kwh(result.perKwAtArray) + " kWh per kW";
     $("aimYield").textContent = "At the current tilt and azimuth, 1 kW produces about " + fmt.kwh(result.perKwAtArray) + " kWh a year. The reference aim produces " + fmt.kwh(result.perKwAtReference) + ".";
@@ -484,12 +502,8 @@
       stat("Clipping", fmt.kwh(result.totals.clipped) + " kWh")
     );
 
-    const direction = result.bill.after < 0 ? " The export credit is larger than the remaining import charges." : "";
-    $("bill").textContent = "At " + fmt.rate(result.bill.importRate) + "/kWh in and " + fmt.rate(result.bill.exportRate) +
-      "/kWh out, the energy portion of the bill moves from " + fmt.money(result.bill.before) + " to " +
-      fmt.money(result.bill.after) + "." + direction + " Fixed charges are not included.";
-
     $("diurnal").disabled = Boolean(inputHourly);
+    recolor();
 
     Charts.drawMonthly($("monthChart"), result);
     const day = daySeries(result);
@@ -574,6 +588,610 @@
     Charts.bind($("sizeChart"), (hit) => {
       if (!hit || !lastResult) return;
       $("sizeReadout").textContent = fmt.kwh1(hit.kwh) + " kWh of battery · " + fmt.pct1(hit.coverage) + " on-site coverage · grid import " + fmt.kwh(hit.gridImport) + " kWh.";
+    });
+  }
+
+  function formatYears(years) {
+    if (years == null || !Number.isFinite(years)) return "No payoff";
+    if (years <= 0) return "0 years";
+    if (years > 60) return "Over 60 years";
+    const rounded = Math.round(years * 10) / 10;
+    const digits = Number.isInteger(rounded) ? 0 : 1;
+    const text = rounded.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+    return text + (rounded === 1 ? " year" : " years");
+  }
+
+  function surplusRateText() {
+    const cents = SolarSim.NET_SURPLUS_RATE * 100;
+    return cents.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + "¢";
+  }
+
+  function payText(value) {
+    if (Math.abs(value) < 1) {
+      return value.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+    return fmt.money(value);
+  }
+
+  function billCard(label, value, detail, kind) {
+    const card = document.createElement("div");
+    card.className = "bill-card" + (kind ? " " + kind : "");
+    const title = document.createElement("span");
+    title.textContent = label;
+    const strong = document.createElement("strong");
+    strong.textContent = value;
+    const note = document.createElement("em");
+    note.textContent = detail;
+    card.append(title, strong, note);
+    return card;
+  }
+
+  function renderBill(result, solarText, batteryText) {
+    const savings = result.bill.savings;
+    if (savings > 1) $("result-heading").textContent = "Saves " + fmt.money(savings) + " a year.";
+    else if (savings < -1) $("result-heading").textContent = "Adds " + fmt.money(-savings) + " a year.";
+    else $("result-heading").textContent = "The bill barely changes.";
+
+    const payoff = result.bill.payoff;
+    const afterDetail = savings > 1 ? "Down " + fmt.money(savings) : "With the system";
+    $("billHero").replaceChildren(
+      billCard("Before", fmt.money(result.bill.before.total), "No solar", ""),
+      billCard("After", fmt.money(result.bill.after.total), afterDetail, "after"),
+      billCard("Payoff", formatYears(payoff.years), "Solar and battery", "")
+    );
+    let batteryDetail = fmt.pct1(result.totals.coverage) + " on-site";
+    if (result.batteryKwh <= 0) {
+      batteryDetail = result.coverageTargetMet ? "Not needed" : "Nothing to store";
+    }
+    $("sizeHero").replaceChildren(
+      billCard("Solar", solarText, fmt.pct(result.offsetTarget) + " annual offset", "solar"),
+      billCard("Battery", batteryText, batteryDetail, "battery")
+    );
+
+    const lines = [];
+    lines.push(
+      "Solar alone leaves a bill of " + fmt.money(result.bill.solarOnly.total) +
+      " and pays off in " + formatYears(payoff.solarOnlyYears) + "."
+    );
+    if (result.batteryKwh > 0) {
+      if (result.bill.batterySavings > 1) {
+        lines.push(
+          "The battery cuts another " + fmt.money(result.bill.batterySavings) +
+          " and pays off in " + formatYears(payoff.batteryYears) + "."
+        );
+      } else if (result.bill.batterySavings < -1) {
+        lines.push(
+          "The battery adds " + fmt.money(-result.bill.batterySavings) +
+          ". At these rates, storing midday exports and using them later is worth less than sending the power out."
+        );
+      } else {
+        lines.push("The battery does not move the bill. It is there for the coverage target.");
+      }
+    }
+    const after = result.bill.after;
+    if (after.surplusKwh > 0.5) {
+      lines.push(
+        "The year sent out " + fmt.kwh(after.surplusKwh) +
+        " kWh more than it took in. Those extra kilowatt-hours are paid at " +
+        surplusRateText() + " each, " + payText(after.surplusCredit) + " at the year-end true-up."
+      );
+    }
+    if (after.forfeited > 1) {
+      lines.push(payText(after.forfeited) + " of retail credit is left after the charges. It is not paid out.");
+    } else if (after.total < -1 && after.surplusCredit < 0.5) {
+      lines.push("The tier credit is larger than the energy charges.");
+    }
+    lines.push("An export is credited at the same price as an import in that hour. The bill is the time-of-use energy charge, the monthly tier on imports, and the fixed charge. Payoff divides the installed price, minus any incentive, by the first-year savings.");
+    if (payoff.incentiveUsd > 0) lines.push("The incentive comes off the solar price first.");
+    lines.push("Demand charges, taxes, rate increases, and degradation are left out.");
+    $("bill").textContent = lines.join(" ");
+  }
+
+  function hourClock(hour) {
+    const face = hour % 12 || 12;
+    return face + (hour < 12 ? "a" : "p");
+  }
+
+  function hourName(hour) {
+    const face = hour % 12 || 12;
+    return face + (hour < 12 ? " a.m." : " p.m.");
+  }
+
+  function heatColor(t) {
+    const clamped = Math.min(1, Math.max(0, t));
+    const cool = [22, 122, 116];
+    const mid = [212, 150, 46];
+    const hot = [164, 54, 68];
+    const pair = clamped < 0.5 ? [cool, mid, clamped / 0.5] : [mid, hot, (clamped - 0.5) / 0.5];
+    const rgb = pair[0].map((channel, index) => Math.round(channel + (pair[1][index] - channel) * pair[2]));
+    return "rgb(" + rgb.join(", ") + ")";
+  }
+
+  function periodHeat(index) {
+    let min = Infinity;
+    let max = -Infinity;
+    ratePlan.periods.forEach((period) => {
+      min = Math.min(min, period.importRate);
+      max = Math.max(max, period.importRate);
+    });
+    const rate = ratePlan.periods[index] ? ratePlan.periods[index].importRate : min;
+    const span = max - min;
+    return heatColor(span < 0.005 ? 0.45 : (rate - min) / span);
+  }
+
+  function colorCell(cell, periodIndex, preview) {
+    const period = ratePlan.periods[periodIndex] || ratePlan.periods[0];
+    const hour = Number(cell.dataset.hour);
+    const col = Number(cell.dataset.col);
+    cell.style.background = periodHeat(Math.min(periodIndex, ratePlan.periods.length - 1));
+    cell.classList.toggle("is-preview", Boolean(preview));
+    const column = SolarSim.RATE_COLUMNS[col];
+    cell.setAttribute("aria-label", hourName(hour) + ", " + column.detail + ", " + (period.name || "period") + ", " + fmt.rate(period.importRate));
+    cell.title = cell.getAttribute("aria-label");
+  }
+
+  function recolor() {
+    if (!ratePlan || !cellEls.length || drag) return;
+    for (let hour = 0; hour < cellEls.length; hour++) {
+      for (let col = 0; col < cellEls[hour].length; col++) {
+        colorCell(cellEls[hour][col], ratePlan.grid[hour][col], false);
+      }
+    }
+    document.querySelectorAll(".period-swatch").forEach((swatch) => {
+      swatch.style.background = periodHeat(Number(swatch.dataset.index));
+    });
+  }
+
+  function highlightBrush() {
+    const period = ratePlan.periods[brush] || ratePlan.periods[0];
+    const name = period.name || "This period";
+    Array.from($("periodList").children).forEach((row) => {
+      const index = Number(row.dataset.index);
+      const on = index === brush;
+      row.classList.toggle("is-brush", on);
+      const swatch = row.querySelector(".period-swatch");
+      if (!swatch) return;
+      swatch.setAttribute("aria-pressed", String(on));
+      const label = ratePlan.periods[index] && ratePlan.periods[index].name ? ratePlan.periods[index].name : "this period";
+      swatch.setAttribute("aria-label", "Paint with " + label);
+      swatch.style.background = periodHeat(index);
+    });
+    const rowAndColumn = " Click an hour to paint that row, or a column heading to paint that kind of day.";
+    if (brush === 0 || ratePlan.periods.length < 2) {
+      $("brushHint").textContent = name + " is selected. Drag a rectangle to paint it." + rowAndColumn;
+    } else {
+      const base = ratePlan.periods[0].name || "the first period";
+      $("brushHint").textContent = name + " is selected. Drag a rectangle to paint it. Drag a rectangle that starts on " + name + " to clear those hours back to " + base + "." + rowAndColumn;
+    }
+  }
+
+  function rateField(labelText, className, value) {
+    const label = document.createElement("label");
+    label.append(document.createTextNode(labelText + " "));
+    const input = document.createElement("input");
+    input.type = "number";
+    input.className = className;
+    input.min = "0";
+    input.max = "5";
+    input.step = "0.01";
+    input.inputMode = "decimal";
+    input.value = String(value);
+    label.appendChild(input);
+    return label;
+  }
+
+  function renderPeriods() {
+    const list = $("periodList");
+    list.replaceChildren();
+    ratePlan.periods.forEach((period, index) => {
+      const row = document.createElement("div");
+      row.className = "period";
+      row.dataset.index = String(index);
+
+      const swatch = document.createElement("button");
+      swatch.type = "button";
+      swatch.className = "period-swatch";
+      swatch.dataset.index = String(index);
+
+      const name = document.createElement("input");
+      name.type = "text";
+      name.className = "period-name";
+      name.value = period.name;
+      name.maxLength = 40;
+      name.setAttribute("aria-label", "Name of period " + (index + 1));
+      name.spellcheck = false;
+
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "period-remove";
+      remove.dataset.index = String(index);
+      remove.textContent = "Remove";
+      remove.hidden = ratePlan.periods.length === 1;
+
+      const rates = document.createElement("div");
+      rates.className = "period-rates";
+      rates.append(rateField("$ per kWh", "period-in", period.importRate));
+      row.append(swatch, name, remove, rates);
+      list.appendChild(row);
+    });
+    $("addPeriod").disabled = ratePlan.periods.length >= 8;
+    highlightBrush();
+  }
+
+  function renderTiers() {
+    const list = $("tierList");
+    list.replaceChildren();
+    ratePlan.tiers.forEach((tier, index) => {
+      const last = index === ratePlan.tiers.length - 1;
+      const row = document.createElement("div");
+      row.className = "tier";
+      row.dataset.index = String(index);
+
+      const capLabel = document.createElement("label");
+      if (last) {
+        capLabel.textContent = index === 0 ? "All imported kWh" : "Above the tier before";
+      } else {
+        capLabel.append(document.createTextNode("Through "));
+        const cap = document.createElement("input");
+        cap.type = "number";
+        cap.className = "tier-cap";
+        cap.min = "0";
+        cap.step = "10";
+        cap.inputMode = "decimal";
+        cap.value = String(tier.upToKwh == null ? 0 : tier.upToKwh);
+        cap.setAttribute("aria-label", "Tier " + (index + 1) + " ends at this many kilowatt-hours a month");
+        capLabel.append(cap, document.createTextNode(" kWh"));
+      }
+
+      const adderLabel = document.createElement("label");
+      adderLabel.append(document.createTextNode("Adjustment "));
+      const adder = document.createElement("input");
+      adder.type = "number";
+      adder.className = "tier-adder";
+      adder.min = "-2";
+      adder.max = "2";
+      adder.step = "0.001";
+      adder.inputMode = "decimal";
+      adder.value = String(tier.adder);
+      adder.setAttribute("aria-label", "Tier " + (index + 1) + " adjustment, dollars per kilowatt-hour");
+      adderLabel.append(adder, document.createTextNode(" $/kWh"));
+      row.append(capLabel, adderLabel);
+
+      if (!last) {
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "tier-remove";
+        remove.dataset.index = String(index);
+        remove.textContent = "Remove";
+        row.appendChild(remove);
+      }
+      list.appendChild(row);
+    });
+    $("addTier").disabled = ratePlan.tiers.length >= 6;
+  }
+
+  function renderGrid() {
+    const grid = $("touGrid");
+    grid.replaceChildren();
+    cellEls = [];
+    const corner = document.createElement("span");
+    corner.className = "tou-corner";
+    corner.textContent = "Hour";
+    grid.appendChild(corner);
+    SolarSim.RATE_COLUMNS.forEach((column, col) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "tou-col";
+      button.dataset.col = String(col);
+      button.title = column.detail + ". Click to paint this column.";
+      button.append(document.createTextNode(column.season), document.createElement("br"), document.createTextNode(column.days));
+      grid.appendChild(button);
+    });
+    for (let hour = 0; hour < 24; hour++) {
+      const label = document.createElement("button");
+      label.type = "button";
+      label.className = "tou-hour" + (hour >= 16 && hour < 21 ? " is-peak-hour" : "");
+      label.dataset.hour = String(hour);
+      label.textContent = hourClock(hour);
+      label.title = "Paint " + hourName(hour) + " across the year";
+      grid.appendChild(label);
+      const row = [];
+      for (let col = 0; col < 4; col++) {
+        const cell = document.createElement("button");
+        cell.type = "button";
+        cell.className = "tou-cell";
+        cell.dataset.hour = String(hour);
+        cell.dataset.col = String(col);
+        grid.appendChild(cell);
+        row.push(cell);
+      }
+      cellEls.push(row);
+    }
+    recolor();
+  }
+
+  function renderRateSummary() {
+    if (!ratePlan) return;
+    $("rateAverage").textContent = fmt.rate(SolarSim.averageImportRate(ratePlan));
+  }
+
+  function renderRateEditor() {
+    renderPeriods();
+    renderTiers();
+    renderGrid();
+    renderRateSummary();
+  }
+
+  function syncRatePlanFromDom() {
+    if (!ratePlan) return;
+    $("periodList").querySelectorAll(".period").forEach((row) => {
+      const period = ratePlan.periods[Number(row.dataset.index)];
+      if (!period) return;
+      period.name = row.querySelector(".period-name").value.slice(0, 40);
+      const imported = Number(row.querySelector(".period-in").value);
+      if (Number.isFinite(imported)) period.importRate = imported;
+    });
+    $("tierList").querySelectorAll(".tier").forEach((row) => {
+      const tier = ratePlan.tiers[Number(row.dataset.index)];
+      if (!tier) return;
+      const adderInput = row.querySelector(".tier-adder");
+      const adder = adderInput ? Number(adderInput.value) : NaN;
+      if (Number.isFinite(adder)) tier.adder = adder;
+      const capInput = row.querySelector(".tier-cap");
+      if (capInput) {
+        const cap = Number(capInput.value);
+        if (Number.isFinite(cap)) tier.upToKwh = Math.max(0, cap);
+      }
+    });
+    const fixed = readNumber("fixedMonthly");
+    if (fixed != null) ratePlan.fixedMonthly = fixed;
+    renderRateSummary();
+  }
+
+  function addPeriod() {
+    if (ratePlan.periods.length >= 8) return;
+    syncRatePlanFromDom();
+    const base = ratePlan.periods[0];
+    ratePlan.periods.push({
+      id: "p" + ratePlan.periods.length + "-" + Date.now(),
+      name: "Period " + (ratePlan.periods.length + 1),
+      importRate: base.importRate,
+    });
+    brush = ratePlan.periods.length - 1;
+    renderPeriods();
+    schedule();
+  }
+
+  function removePeriod(index) {
+    if (ratePlan.periods.length <= 1) return;
+    syncRatePlanFromDom();
+    ratePlan.periods.splice(index, 1);
+    SolarSim.reindexGrid(ratePlan.grid, index);
+    if (brush === index) brush = 0;
+    else if (brush > index) brush -= 1;
+    if (brush >= ratePlan.periods.length) brush = 0;
+    renderPeriods();
+    recolor();
+    schedule();
+  }
+
+  function addTier() {
+    if (ratePlan.tiers.length >= 6) return;
+    syncRatePlanFromDom();
+    const previous = ratePlan.tiers[ratePlan.tiers.length - 2];
+    const floor = previous && previous.upToKwh != null ? previous.upToKwh : 0;
+    ratePlan.tiers.splice(ratePlan.tiers.length - 1, 0, { upToKwh: floor + 200, adder: 0 });
+    ratePlan.tiers[ratePlan.tiers.length - 1].upToKwh = null;
+    renderTiers();
+    schedule();
+  }
+
+  function removeTier(index) {
+    if (ratePlan.tiers.length <= 1 || index >= ratePlan.tiers.length - 1) return;
+    syncRatePlanFromDom();
+    ratePlan.tiers.splice(index, 1);
+    ratePlan.tiers[ratePlan.tiers.length - 1].upToKwh = null;
+    renderTiers();
+    schedule();
+  }
+
+  function paintModeAt(hour, col) {
+    if (brush !== 0 && ratePlan.grid[hour][col] === brush) return "clear";
+    return "fill";
+  }
+
+  function forRect(rect, fn) {
+    const hour0 = Math.min(rect.hour0, rect.hour1);
+    const hour1 = Math.max(rect.hour0, rect.hour1);
+    const col0 = Math.min(rect.col0, rect.col1);
+    const col1 = Math.max(rect.col0, rect.col1);
+    for (let hour = hour0; hour <= hour1; hour++) {
+      for (let col = col0; col <= col1; col++) fn(hour, col);
+    }
+  }
+
+  function targetPeriod(mode) {
+    return mode === "clear" ? 0 : brush;
+  }
+
+  function describePaint(rect, mode) {
+    const hour0 = Math.min(rect.hour0, rect.hour1);
+    const hour1 = Math.max(rect.hour0, rect.hour1);
+    const col0 = Math.min(rect.col0, rect.col1);
+    const col1 = Math.max(rect.col0, rect.col1);
+    const hours = hour0 === hour1 ? hourName(hour0) : hourName(hour0) + " to " + hourName(hour1);
+    const columns = [];
+    for (let col = col0; col <= col1; col++) columns.push(SolarSim.RATE_COLUMNS[col].short);
+    const period = ratePlan.periods[targetPeriod(mode)];
+    const verb = mode === "clear" ? "Cleared " : "Filled ";
+    return verb + hours + " on " + columns.join(" and ") + " with " + (period.name || "the base period") + ".";
+  }
+
+  function clearPreview() {
+    previewCells.forEach((cell) => {
+      colorCell(cell, ratePlan.grid[Number(cell.dataset.hour)][Number(cell.dataset.col)], false);
+    });
+    previewCells = [];
+  }
+
+  function showPreview() {
+    clearPreview();
+    const periodIndex = targetPeriod(drag.mode);
+    forRect(drag, (hour, col) => {
+      const cell = cellEls[hour][col];
+      colorCell(cell, periodIndex, true);
+      previewCells.push(cell);
+    });
+  }
+
+  function commitRect(rect) {
+    const periodIndex = targetPeriod(rect.mode);
+    forRect(rect, (hour, col) => {
+      ratePlan.grid[hour][col] = periodIndex;
+    });
+    clearPreview();
+    recolor();
+    $("rateStatus").textContent = describePaint(rect, rect.mode);
+  }
+
+  function paintColumn(col) {
+    let clearing = brush !== 0;
+    for (let hour = 0; hour < 24; hour++) {
+      if (ratePlan.grid[hour][col] !== brush) clearing = false;
+    }
+    commitRect({ hour0: 0, hour1: 23, col0: col, col1: col, mode: clearing ? "clear" : "fill" });
+    schedule();
+  }
+
+  function paintRow(hour) {
+    let clearing = brush !== 0;
+    for (let col = 0; col < 4; col++) {
+      if (ratePlan.grid[hour][col] !== brush) clearing = false;
+    }
+    commitRect({ hour0: hour, hour1: hour, col0: 0, col1: 3, mode: clearing ? "clear" : "fill" });
+    schedule();
+  }
+
+  function cellFromPoint(x, y) {
+    const element = document.elementFromPoint(x, y);
+    return element && element.closest ? element.closest(".tou-cell") : null;
+  }
+
+  function onGridPointerDown(event) {
+    if (event.button !== 0) return;
+    if (event.target.closest(".tou-col") || event.target.closest(".tou-hour")) return;
+    const cell = event.target.closest(".tou-cell");
+    if (!cell) return;
+    event.preventDefault();
+    const hour = Number(cell.dataset.hour);
+    const col = Number(cell.dataset.col);
+    drag = {
+      hour0: hour,
+      col0: col,
+      hour1: hour,
+      col1: col,
+      mode: paintModeAt(hour, col),
+      pointerId: event.pointerId,
+    };
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch (error) {
+      drag = null;
+      return;
+    }
+    showPreview();
+  }
+
+  function onGridPointerMove(event) {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const cell = cellFromPoint(event.clientX, event.clientY);
+    if (!cell) return;
+    const hour = Number(cell.dataset.hour);
+    const col = Number(cell.dataset.col);
+    if (hour === drag.hour1 && col === drag.col1) return;
+    drag.hour1 = hour;
+    drag.col1 = col;
+    showPreview();
+  }
+
+  function finishDrag(event) {
+    if (!drag || (event && event.pointerId !== drag.pointerId)) return;
+    const rect = drag;
+    drag = null;
+    commitRect(rect);
+    ignoreClickUntil = Date.now() + 400;
+    schedule();
+  }
+
+  function cancelDrag(event) {
+    if (!drag || (event && event.pointerId !== drag.pointerId)) return;
+    drag = null;
+    clearPreview();
+  }
+
+  function onGridClick(event) {
+    if (Date.now() < ignoreClickUntil) return;
+    const column = event.target.closest(".tou-col");
+    if (column) {
+      paintColumn(Number(column.dataset.col));
+      return;
+    }
+    const hourButton = event.target.closest(".tou-hour");
+    if (hourButton) {
+      paintRow(Number(hourButton.dataset.hour));
+      return;
+    }
+    const cell = event.target.closest(".tou-cell");
+    if (!cell) return;
+    const hour = Number(cell.dataset.hour);
+    const col = Number(cell.dataset.col);
+    commitRect({
+      hour0: hour,
+      hour1: hour,
+      col0: col,
+      col1: col,
+      mode: paintModeAt(hour, col),
+    });
+    schedule();
+  }
+
+  function bindRateEditor() {
+    $("periodList").addEventListener("click", (event) => {
+      const remove = event.target.closest(".period-remove");
+      if (remove) {
+        event.preventDefault();
+        removePeriod(Number(remove.dataset.index));
+        return;
+      }
+      if (event.target.closest("input")) return;
+      const row = event.target.closest(".period");
+      if (!row) return;
+      brush = Number(row.dataset.index);
+      highlightBrush();
+    });
+    $("periodList").addEventListener("input", (event) => {
+      if (!event.target.classList.contains("period-name")) return;
+      const row = event.target.closest(".period");
+      const period = ratePlan.periods[Number(row.dataset.index)];
+      if (period) period.name = event.target.value.slice(0, 40);
+      if (Number(row.dataset.index) === brush) highlightBrush();
+    });
+    $("tierList").addEventListener("click", (event) => {
+      const remove = event.target.closest(".tier-remove");
+      if (!remove) return;
+      event.preventDefault();
+      removeTier(Number(remove.dataset.index));
+    });
+    $("addPeriod").addEventListener("click", addPeriod);
+    $("addTier").addEventListener("click", addTier);
+    const grid = $("touGrid");
+    grid.addEventListener("pointerdown", onGridPointerDown);
+    grid.addEventListener("pointermove", onGridPointerMove);
+    grid.addEventListener("pointerup", finishDrag);
+    grid.addEventListener("pointercancel", cancelDrag);
+    grid.addEventListener("click", onGridClick);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") cancelDrag();
     });
   }
 
@@ -684,6 +1302,101 @@
       schedule();
     });
 
+    bindRateEditor();
+    let ratesMotion = 0;
+    function setRatesWide(wide) {
+      const planner = $("planner");
+      const panel = $("ratePanel");
+      const result = $("result");
+      const button = $("widenRates");
+      const desktop = window.matchMedia("(min-width: 980px)").matches;
+      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (wide) panel.scrollIntoView({ block: "nearest", behavior: "auto" });
+
+      const token = ++ratesMotion;
+      const listeners = [];
+      const release = (element) => {
+        if (token !== ratesMotion) return;
+        element.style.transition = "";
+        element.style.width = "";
+        element.style.transform = "";
+        element.style.zIndex = "";
+      };
+      const watch = (element, property) => {
+        const onEnd = (event) => {
+          if (event.target !== element || event.propertyName !== property || token !== ratesMotion) return;
+          element.removeEventListener("transitionend", onEnd);
+          element.style[property] = "";
+          if (!element.style.width && !element.style.transform) {
+            element.style.transition = "";
+            element.style.zIndex = "";
+          }
+        };
+        listeners.push([element, onEnd]);
+        element.addEventListener("transitionend", onEnd);
+      };
+      if (!desktop || reduce) {
+        release(panel);
+        release(result);
+        planner.classList.toggle("rates-wide", wide);
+        button.setAttribute("aria-expanded", String(wide));
+        button.textContent = wide ? "Collapse" : "Edit rates";
+        return;
+      }
+
+      const firstPanel = panel.getBoundingClientRect();
+      const firstResult = result.getBoundingClientRect();
+      panel.style.transition = "none";
+      result.style.transition = "none";
+      panel.style.width = "";
+      panel.style.transform = "";
+      result.style.transform = "";
+      planner.classList.toggle("rates-wide", wide);
+      button.setAttribute("aria-expanded", String(wide));
+      button.textContent = wide ? "Collapse" : "Edit rates";
+      const lastPanel = panel.getBoundingClientRect();
+      const lastResult = result.getBoundingClientRect();
+
+      const ease = "0.45s cubic-bezier(0.22, 1, 0.36, 1)";
+      const panelMotion = [];
+      panel.style.width = firstPanel.width + "px";
+      const panelShiftX = firstPanel.left - lastPanel.left;
+      const panelShiftY = firstPanel.top - lastPanel.top;
+      if (Math.abs(panelShiftX) > 0.5 || Math.abs(panelShiftY) > 0.5) {
+        panel.style.transform = "translate(" + panelShiftX + "px, " + panelShiftY + "px)";
+        panelMotion.push("transform");
+      }
+      if (Math.abs(firstPanel.width - lastPanel.width) > 0.5) panelMotion.push("width");
+      const resultShiftX = firstResult.left - lastResult.left;
+      const resultShiftY = firstResult.top - lastResult.top;
+      const resultMoves = Math.abs(resultShiftX) > 0.5 || Math.abs(resultShiftY) > 0.5;
+      if (resultMoves) {
+        result.style.transform = "translate(" + resultShiftX + "px, " + resultShiftY + "px)";
+        result.style.zIndex = "2";
+      }
+      panel.getBoundingClientRect();
+      if (panelMotion.length) {
+        panel.style.transition = panelMotion.map((property) => property + " " + ease).join(", ");
+        if (panelMotion.indexOf("width") !== -1) panel.style.width = lastPanel.width + "px";
+        if (panelMotion.indexOf("transform") !== -1) panel.style.transform = "translate(0, 0)";
+        panelMotion.forEach((property) => watch(panel, property));
+      } else {
+        release(panel);
+      }
+      if (resultMoves) {
+        result.style.transition = "transform " + ease;
+        result.style.transform = "translate(0, 0)";
+        watch(result, "transform");
+      }
+      window.setTimeout(() => {
+        listeners.forEach(([target, onEnd]) => target.removeEventListener("transitionend", onEnd));
+        release(panel);
+        release(result);
+      }, 700);
+    }
+    $("widenRates").addEventListener("click", () => {
+      setRatesWide(!$("planner").classList.contains("rates-wide"));
+    });
     bindCharts();
     window.addEventListener("resize", schedule);
     const theme = window.matchMedia("(prefers-color-scheme: dark)");

@@ -217,19 +217,135 @@ test("winter load at high latitude cannot be fully covered by a daily battery", 
     cRate: 0.5,
     weather: true,
     importRate: 0.18,
-    exportRate: 0.07,
   });
   assert.equal(result.coverageTargetMet, false);
   assert.ok(result.maxCoverage < 0.98, "max coverage " + result.maxCoverage);
   assert.ok(result.warnings.length > 0);
 });
 
-test("the bill uses import on the remainder and a credit on exports", () => {
-  const low = SolarSim.recommend(Object.assign(SolarSim.exampleInput(), { exportRate: 0 }));
-  const high = SolarSim.recommend(Object.assign(SolarSim.exampleInput(), { exportRate: 0.2 }));
-  assert.ok(high.totals.gridExport > 0);
-  assert.ok(high.bill.after < low.bill.after);
-  near(low.bill.before, low.annualLoad * 0.18, 1e-6, "bill before");
+test("exports match the import price, and only surplus kilowatt-hours are paid at year end", () => {
+  assert.equal(SolarSim.NET_SURPLUS_RATE, 0.024);
+
+  const base = SolarSim.exampleInput();
+  delete base.schedule;
+  const rated = SolarSim.recommend(Object.assign({}, base, { importRate: 0.2 }));
+  const ignored = SolarSim.recommend(Object.assign({}, base, { importRate: 0.2, exportRate: 0 }));
+  assert.ok(rated.totals.gridExport > 0);
+  near(rated.bill.before.total, rated.annualLoad * 0.2, 1e-4, "flat before");
+  assert.ok(rated.bill.after.total < rated.bill.before.total);
+  near(ignored.bill.after.total, rated.bill.after.total, 1e-6, "a separate export price is ignored");
+
+  const flat = SolarSim.flatSchedule(0.5);
+  const imports = new Float64Array(SolarSim.HOURS);
+  const exports = new Float64Array(SolarSim.HOURS);
+  imports[0] = 10;
+  exports[1] = 4;
+  const matched = SolarSim.priceYear(imports, exports, flat);
+  near(matched.total, 3, 1e-9, "matched export offsets at retail");
+  near(matched.forfeited, 0, 1e-9, "no leftover credit");
+  near(matched.surplusKwh, 0, 1e-9, "no surplus kilowatt-hours");
+
+  exports[1] = 16;
+  const surplus = SolarSim.priceYear(imports, exports, flat);
+  const nsc = 6 * SolarSim.NET_SURPLUS_RATE;
+  near(surplus.surplusKwh, 6, 1e-9, "six surplus kilowatt-hours");
+  near(surplus.surplusCredit, nsc, 1e-9, "surplus paid at the net surplus rate");
+  near(surplus.total, -nsc, 1e-9, "only the surplus rate is paid");
+  near(surplus.forfeited, 3 - nsc, 1e-9, "leftover retail credit is not paid");
+
+  const tou = SolarSim.flatSchedule(0.1);
+  tou.periods.push({ id: "peak", name: "Peak", importRate: 0.5 });
+  for (let col = 0; col < 4; col++) tou.grid[1][col] = 1;
+  const touImports = new Float64Array(SolarSim.HOURS);
+  const touExports = new Float64Array(SolarSim.HOURS);
+  touImports[0] = 10;
+  touExports[1] = 4;
+  const arbitrage = SolarSim.priceYear(touImports, touExports, tou);
+  near(arbitrage.exportCredit, 2, 1e-9, "the four kilowatt-hours are credited at $0.50");
+  near(arbitrage.surplusKwh, 0, 1e-9, "still a net importer");
+  near(arbitrage.total, 0, 1e-9, "retail credit covers the import");
+  near(arbitrage.forfeited, 1, 1e-9, "the extra dollar of retail credit expires");
+});
+
+test("the California schedule prices peak above noon and applies the baseline credit", () => {
+  const schedule = SolarSim.californiaSchedule();
+  assert.equal(schedule.grid[16][0], 3);
+  assert.equal(schedule.grid[16][1], 2);
+  assert.equal(schedule.grid[16][2], 1);
+  assert.equal(schedule.grid[12][0], 0);
+  assert.equal(SolarSim.HOUR_META[0].weekday, SolarSim.YEAR_START_WEEKDAY);
+
+  const imports = new Float64Array(SolarSim.HOURS);
+  const exports = new Float64Array(SolarSim.HOURS);
+  let peak = -1;
+  let noon = -1;
+  let weekendPeak = -1;
+  for (let i = 0; i < SolarSim.HOURS; i++) {
+    const meta = SolarSim.HOUR_META[i];
+    if (meta.month !== 6) continue;
+    if (meta.weekday >= 1 && meta.weekday <= 5 && meta.hour === 16 && peak < 0) peak = i;
+    if (meta.weekday >= 1 && meta.weekday <= 5 && meta.hour === 12 && noon < 0) noon = i;
+    if ((meta.weekday === 0 || meta.weekday === 6) && meta.hour === 16 && weekendPeak < 0) weekendPeak = i;
+  }
+  assert.ok(peak > 0 && noon > 0 && weekendPeak > 0);
+  imports[peak] = 10;
+  imports[noon] = 10;
+  const priced = SolarSim.priceYear(imports, exports, schedule);
+  const energy = 10 * 0.57 + 10 * 0.38;
+  const tiers = 20 * -0.085;
+  near(priced.total, energy + tiers + schedule.fixedMonthly * 12, 1e-6, "two summer hours");
+  near(priced.tiers, tiers, 1e-9, "baseline credit");
+
+  const above = new Float64Array(SolarSim.HOURS);
+  above[0] = 500;
+  const tiered = SolarSim.priceYear(above, exports, schedule);
+  near(tiered.tiers, 320 * -0.085, 1e-9, "credit stops at 320 kWh");
+  near(tiered.energyImport, 500 * 0.38, 1e-6, "January midnight is winter off-peak");
+
+  let expected = 0;
+  for (let i = 0; i < SolarSim.HOURS; i++) {
+    const meta = SolarSim.HOUR_META[i];
+    const column = (meta.month >= 5 && meta.month <= 8 ? 0 : 2) + (meta.weekday === 0 || meta.weekday === 6 ? 1 : 0);
+    expected += schedule.periods[schedule.grid[meta.hour][column]].importRate;
+  }
+  expected /= SolarSim.HOURS;
+  near(SolarSim.averageImportRate(schedule), expected, 1e-12, "year average");
+  near(SolarSim.averageImportRate(SolarSim.flatSchedule(0.2)), 0.2, 1e-12, "flat average");
+  assert.ok(expected > 0.38 && expected < 0.45, "mostly off-peak, got " + expected);
+
+  imports[weekendPeak] = 5;
+  const withExport = SolarSim.priceYear(imports, exports, schedule);
+  exports[peak] = 4;
+  const credited = SolarSim.priceYear(imports, exports, schedule);
+  near(credited.exportCredit - withExport.exportCredit, 4 * 0.57, 1e-9, "summer peak export credited at the import price");
+  assert.ok(credited.total < withExport.total);
+});
+
+test("removing a period remaps the grid back onto the base period", () => {
+  const grid = [
+    [0, 1, 2, 3],
+    [3, 2, 1, 0],
+  ];
+  SolarSim.reindexGrid(grid, 1);
+  assert.deepEqual(grid, [
+    [0, 0, 1, 2],
+    [2, 1, 0, 0],
+  ]);
+});
+
+test("payoff is the net installed price divided by first-year savings", () => {
+  const result = SolarSim.recommend(SolarSim.exampleInput());
+  assert.equal(result.error, undefined);
+  assert.ok(result.bill.before.total > result.bill.after.total);
+  assert.ok(result.bill.savings > 1);
+  const payoff = result.bill.payoff;
+  near(payoff.years, payoff.netCost / result.bill.savings, 1e-6, "system payoff");
+  near(payoff.solarOnlyYears, payoff.solarNet / result.bill.solarOnlySavings, 1e-6, "solar payoff");
+  near(payoff.netCost, payoff.solarCost + payoff.batteryCost, 1e-6, "no incentive by default");
+
+  const paid = SolarSim.recommend(Object.assign(SolarSim.exampleInput(), { incentiveUsd: 5000 }));
+  near(paid.bill.payoff.netCost, paid.bill.payoff.solarCost + paid.bill.payoff.batteryCost - 5000, 1e-6, "incentive");
+  near(paid.bill.payoff.years, paid.bill.payoff.netCost / paid.bill.savings, 1e-6, "incentive payoff");
 });
 
 test("profile text accepts monthly bills, a header, and rejects negatives", () => {
@@ -415,6 +531,9 @@ test("the page is wired to the model without a build step", () => {
   assert.match(html, /js\/charts\.js/);
   assert.match(html, /js\/app\.js/);
   assert.match(html, /css\/styles\.css/);
+  assert.match(html, /id="touGrid"/);
+  assert.match(html, /id="billHero"/);
+  assert.match(html, /id="sizeHero"/);
   assert.doesNotMatch(html, /cdn\.|unpkg|googleapis|jsdelivr/i);
   assert.equal(fs.existsSync(path.join(root, ".nojekyll")), true);
   assert.equal(fs.existsSync(path.join(root, "favicon.svg")), true);
